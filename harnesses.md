@@ -152,7 +152,11 @@ Per-CLI notes:
   `permissions`, `permission` is rejected as an unknown setting; rule names are `read_file(<path>)`,
   `write_file(<path>)`, `command(<prefix>)`, `mcp(<server>/<tool>)`, `read_url(<domain>)`). Without that grant a
   read job returns `"response": ""` and exit 0; `lanes` marks an empty answer `failed` ("empty answer") and notes
-  "tools denied: <actions>". File edits work with `--mode accept-edits`. Model slugs carry the effort
+  "tools denied: <actions>". A tool no rule matches asks, and headless agy ends the turn there with an empty answer
+  (models sometimes call the shell instead of their file tools), so read and write modes also send
+  `"deny":["command(*)"]`: a denied command comes back to the model as an error and it carries on with its file
+  tools (verified live on 1.5.21). `write_shell` (`agy_allow_shell`) leaves it out. File edits work with
+  `--mode accept-edits`. Model slugs carry the effort
   (`<model>-low|medium|high`), so the tier picks the slug; `--effort` is passed as well. Every call costs a
   ~26k-token input floor, so tiny jobs are not worth a lane. Jobs that need to run tests (`--needs-shell`) skip agy
   unless the `agy_allow_shell` config key is set.

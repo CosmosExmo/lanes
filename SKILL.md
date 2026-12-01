@@ -124,7 +124,9 @@ on branch `lanes/<job>`; exit 2 without). `--bg` returns at once; without it
 (`$LANES_CACHE`, default `~/.cache/lanes`); `lanes wait --json` also gives `worktree` and `branch`.
 Exit codes: 0 ok, 2 usage/environment or wait timeout, 3 nested, 4 approval needed (api/unknown billing, or the job
 would cross an overage pool's plan limit), 6 job failed, limit, partial or no_changes. An exit-0 run with an empty
-answer is `failed` ("empty answer"); denied tools are named in the job's `note`.
+answer is `failed` ("empty answer"). So is an agy run that lists `denied_actions`: headless agy ends the turn at
+the first tool it had to ask for, so the answer is only what came before ("cut short: tools denied"; the tools are
+named in the job's `note`).
 
 ### Routing rules
 

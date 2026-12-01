@@ -51,7 +51,7 @@ def model_call(out_path=None):
         return
     if has("denied_answer"):  # an answer, but something was refused on the way
         print(json.dumps({"response": "partial answer", "result": "partial answer",
-                          "denied_actions": [{"action": "run_command"}]}))
+                          "denied_actions": [{"action": "command", "display_name": "Bash"}]}))
         return
     if has("writefail"):  # edits, then dies: the job is partial work, not a clean failure
         Path("stub_output.txt").write_text("partial")

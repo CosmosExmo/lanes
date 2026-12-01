@@ -547,9 +547,10 @@ class AnswerTests(RunnerCase):
         self.assertIn("empty answer", m["note"])
         self.assertNotIn("/secret/path", json.dumps(m))  # action names only, never targets
 
-    def test_denied_actions_with_an_answer_stay_done_with_a_note(self):
+    def test_denied_actions_with_an_answer_fail_because_the_turn_was_cut_short(self):
         m = self.run_agy("denied_answer")
-        self.assertEqual((m["status"], m["note"]), ("done", "tools denied: run_command"))
+        self.assertEqual((m["status"], m["note"], m["failure"]),
+                         ("failed", "tools denied: command", "cut short: tools denied"))
 
     def test_adapters_without_answer_field_are_unaffected(self):
         os.environ["STUB_MODE"] = "nowrite"  # kimi prints "done"
@@ -562,10 +563,15 @@ class AnswerTests(RunnerCase):
         argv, _ = runner.build_argv(ADAPTERS["agy"], AGY, "read", pf, self.tmp / "o", 60, cwd=wd)
         self.assertNotIn("--dangerously-skip-permissions", argv)
         cfg = json.loads(argv[argv.index("--settings") + 1])
-        self.assertEqual(cfg, {"permissions": {"allow": [f"read_file({wd})"]}})
+        # an unmatched tool asks, and headless agy ends the turn with an empty answer; a deny rule
+        # returns an error the model reads, so it falls back to its file tools
+        self.assertEqual(cfg, {"permissions": {"allow": [f"read_file({wd})"], "deny": ["command(*)"]}})
         argv, _ = runner.build_argv(ADAPTERS["agy"], AGY, "write", pf, self.tmp / "o", 60, cwd=wd)
         self.assertNotIn("--dangerously-skip-permissions", argv)
         self.assertNotIn("read_file", " ".join(argv))
+        self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), {"permissions": {"deny": ["command(*)"]}})
+        argv, _ = runner.build_argv(ADAPTERS["agy"], AGY, "write_shell", pf, self.tmp / "o", 60, cwd=wd)
+        self.assertNotIn("command(*)", " ".join(argv))  # agy_allow_shell keeps the user's own command rules
         self.assertIn("--settings", ADAPTERS["agy"]["required_flags"])
         self.assertFalse([a for a in argv if "{cwd}" in a])
 

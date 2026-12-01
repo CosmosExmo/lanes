@@ -318,8 +318,9 @@ def _execute(m):
     answer = _write_answer(a, m["mode"], jd, stdout)
     fail = classify_failure(a, rc, stdout, stderr)
     notes = []
-    if _denied(stdout):
-        notes.append("tools denied: " + ", ".join(_denied(stdout)))
+    denied = _denied(stdout)  # agy lists only the asks it auto-denied, and each one ended the turn there
+    if denied:
+        notes.append("tools denied: " + ", ".join(denied))
     empty = bool(a.get("answer_field")) and not answer.strip()  # exit 0 without an answer is not a success
     if empty:
         notes.append("empty answer")
@@ -334,9 +335,9 @@ def _execute(m):
         except GitFailed as e:
             _finish(m, "failed", rc, delta, str(e))
             return
-        status = ("done" if rc == 0 else "partial") if changed else "no_changes" if rc == 0 else "failed"
-    elif empty and rc == 0:  # a write job with a worktree is judged by its diff instead (above)
-        status, fail = "failed", "empty answer"
+        status = ("done" if rc == 0 and not denied else "partial") if changed else "no_changes" if rc == 0 else "failed"
+    elif (empty or denied) and rc == 0:  # a write job with a worktree is judged by its diff instead (above)
+        status, fail = "failed", "empty answer" if empty else "cut short: tools denied"
     else:
         status = "done" if rc == 0 else "failed"
     _finish(m, status, rc, delta, fail if status == "failed" else None)

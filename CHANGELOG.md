@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.3 — 2026-12-01
+
+- agy jobs no longer fail with "tools denied: command; empty answer" when the model calls the shell instead of its file tools. Read and write modes now deny shell commands outright, so the model gets an error and goes on with its file tools instead of headless agy ending the turn. No new permissions; `agy_allow_shell` jobs are unchanged. A model that still gives up now says so in its answer, so read the answer, not just the status.
+- An agy run that lists `denied_actions` is now `failed` ("cut short: tools denied"), or `partial` for a write job that changed files, even when it printed some text first. agy ends the turn at the first tool it had to ask for, so that text was never the answer.
+
 ## 2.1.2 — 2026-11-27
 
 - `lanes update` prints the CHANGELOG entries since your installed version, and the skill tells the agent to offer you any new option, so "update lanes" is all you need to say.
