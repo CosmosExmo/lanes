@@ -20,7 +20,7 @@ provider" or "update lanes".
 
 ## What it is
 
-`lanes` is an agent skill plus a small Python CLI. The skill teaches whichever agent you work in (Claude Code, Codex, agy, Cursor, pi, OpenCode, Kimi, Qwen) to delegate by pool: each subscription you pay for is a separate lane with its own limit. The CLI discovers your pools, ranks lanes, runs other agent CLIs headless (in git worktrees when they write), sends reviews to a different provider, and keeps a ledger. Python 3.9+, standard library only, macOS and Linux.
+`lanes` is an agent skill plus a small Python CLI. The skill teaches whichever agent you work in (Claude Code, Codex, agy, Cursor, pi, OpenCode, Kimi, Qwen) to delegate by pool: each subscription you pay for is a separate lane with its own limit. The CLI discovers your pools, ranks lanes, runs other agent CLIs headless (in git worktrees when they write), sends reviews to a different provider, and keeps a ledger. Python 3.9+, standard library only, macOS, Linux and Windows (see [Windows](#windows)).
 
 ## Why
 
@@ -86,6 +86,35 @@ python3 scripts/lanes.py install               # do it
 
 `install` links `scripts/lanes.py` as `~/.local/bin/lanes` (make sure that is on `PATH`) and links the repo as `lanes` into each skills directory that exists: `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/antigravity-cli/skills`, `~/.cursor/skills`, and `$CLAUDE_CONFIG_DIR/skills`. An existing real directory with that name is left alone. `--bin-only` links only the command.
 
+## Windows
+
+Native Windows works (no WSL needed). What differs from macOS/Linux:
+
+- `install` writes two launchers into `~/.local/bin` instead of a symlink: `lanes.cmd` for cmd and PowerShell, and an
+  extensionless `lanes` script for Git Bash. It links the skill directories as directory junctions, so neither admin
+  rights nor Developer Mode are needed. Add `%USERPROFILE%\.local\bin` to your user `PATH` if `install` says it is missing.
+- lanes runs itself in Python's UTF-8 mode, whatever the system code page. Prompt files may be UTF-8 (with or without
+  a BOM), UTF-16 (PowerShell 5 `>`) or the ANSI code page (`Set-Content`).
+- npm-installed CLIs (`codex`, `opencode`, `qwen`...) are started as `node <their script>` (or as the `.exe` their npm
+  shim points to), never through `cmd.exe`, so a prompt with quotes, `&`, `|`, `%` or newlines reaches them intact.
+  lanes refuses to pass a prompt on the command line to any other `.cmd`/`.bat` wrapper, because `cmd.exe` would cut it
+  at the first newline and could run parts of it as commands. A wrapper that gets the prompt on stdin (`claude`) is fine.
+- Each agent runs in a Windows job object: if lanes is killed, Windows ends the agent and everything it started. Ctrl-C
+  stops a foreground job as on macOS/Linux.
+- Windows limits one command line to 32,767 characters, and CLIs that take the prompt as an argument (`agy`, `codex`,
+  `cursor-agent`, `kimi`, `pi`, `opencode`, `qwen`) are subject to it: lanes refuses a longer prompt with a clear
+  message. `claude` reads the prompt on stdin and is not limited.
+- Windows has no time-zone database unless the `tzdata` package is installed; lanes then reads Claude's reset times in
+  the machine's own zone, which is the zone Claude prints. If `TZ` holds an IANA name (some MSYS/Cygwin setups),
+  Python on Windows cannot read it and the fallback may use UTC: install `tzdata` (`py -m pip install tzdata`) there.
+- `lanes.cmd` holds the paths of Python and of the repo. If a path has characters outside the console code page and
+  8.3 short names are turned off on that drive, `cmd.exe` may misread it: keep Python and the repo on ASCII paths
+  there, or use the Git Bash `lanes` launcher.
+- The Claude Code hooks run in Git Bash (Claude Code's default hook shell on Windows) and use `python3`, falling back to
+  `python`, then to the `py` launcher, when `python3` is missing or is the Microsoft Store stub. Without Git Bash,
+  Claude Code runs hooks in PowerShell, where this command fails as a non-blocking hook error on each prompt and
+  `Agent` call, so neither hook works there; install Git for Windows to use them.
+
 ## Commands
 
 | Command | What it does |
@@ -145,7 +174,7 @@ in your Claude Code settings, turn off skills you do not use (`/skill-doctor` li
 ## Development
 
 ```
-python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -v          # Windows: needs `pip install tzdata` (the tests use IANA zones)
 claude plugin eval . --ablation none --runs 3     # trigger-rate suite in evals/ (uses your Claude plan)
 ```
 

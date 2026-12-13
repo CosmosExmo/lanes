@@ -18,7 +18,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import discover, pick, state
+from . import compat, discover, pick, state
 from .quota import Window, effective_used
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,12 +63,12 @@ def _save_meta(m):
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".meta-")  # 0600, replaced atomically for wait/overlap readers
     with os.fdopen(fd, "w") as f:
         json.dump(m, f)
-    os.replace(tmp, d / "meta.json")
+    compat.replace(tmp, d / "meta.json")
 
 
 def _load_meta(job_id):
     try:
-        return json.loads((_jobs() / job_id / "meta.json").read_text())
+        return json.loads(compat.read_text(_jobs() / job_id / "meta.json"))
     except (OSError, ValueError):
         return None
 
@@ -92,7 +92,10 @@ def build_argv(adapter, lane, mode, prompt_path, out_path, timeout_s, cwd=""):
         prompt=Path(prompt_path).read_text(), prompt_file=str(prompt_path), out=str(out_path),
         timeout=str(timeout_s), cwd=json.dumps(str(cwd))[1:-1])  # {cwd} sits inside a JSON string (agy --settings)
     argv += adapter.get("nesting_guard", [])
-    return argv, (str(prompt_path) if adapter["stdin"] == "prompt" else "/dev/null")
+    problem = compat.launcher_problem(argv, has_prompt="{prompt}" in json.dumps(tpl))
+    if problem:
+        _die(2, problem)
+    return argv, (str(prompt_path) if adapter["stdin"] == "prompt" else compat.DEVNULL)
 
 
 def classify_failure(adapter, rc, stdout, stderr):
@@ -132,20 +135,14 @@ def _read_quota(m, adapters, cfg):
 
 
 def _alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass
-    return True
+    return compat.alive(pid)
 
 
 def _overlapped(m, t1):
     """True when another job on the same pool ran at any time during this one."""
     for d in _jobs().glob("*/meta.json"):
         try:
-            o = json.loads(d.read_text())
+            o = json.loads(compat.read_text(d))
         except (OSError, ValueError):
             continue
         if o.get("job") == m["job"] or o.get("pool") != m["pool"] or o.get("started", 0) > t1:
@@ -176,7 +173,7 @@ def _busy_cost(pool_id, me):
     busy = {}
     for f in _jobs().glob("*/meta.json"):
         try:
-            o = json.loads(f.read_text())
+            o = json.loads(compat.read_text(f))
         except (OSError, ValueError):
             continue
         if o.get("job") == me or o.get("pool") != pool_id or o.get("status") != "running" \
@@ -201,7 +198,7 @@ def _finish(m, status, rc, delta=None, failure=None):
     row = {k: m.get(k) for k in ("job", "pool", "cli", "model", "effort", "tier", "kind", "task", "mode",
                                  "duration_s", "rc", "status", "worktree")}
     if row["worktree"]:  # relative to the cache: no home path in the ledger
-        row["worktree"] = os.path.relpath(row["worktree"], state.CACHE_DIR())
+        row["worktree"] = Path(os.path.relpath(row["worktree"], state.CACHE_DIR())).as_posix()
     if delta:
         row["delta"] = delta
     state.append_ledger({**row, "outcome": None})  # ledger first: a finished meta implies a ledger row
@@ -236,10 +233,7 @@ def _snapshot(wt):
 
 
 def _kill(p):
-    try:
-        os.killpg(p.pid, signal.SIGKILL)  # the child runs in its own session; the terminal never signals it
-    except OSError:
-        pass
+    compat.kill_tree(p.pid, p)  # the child runs in its own session/group; the terminal never signals it
     p.wait()
 
 
@@ -257,13 +251,13 @@ def _spawn(spec, m, env, timeout_s):
     env = {**env, "PWD": str(m["cwd"])}  # Popen(cwd=) leaves $PWD at the caller's dir; opencode trusts $PWD
     try:
         with open(spec["stdin"], "rb") as stdin:
-            p = subprocess.Popen(spec["argv"], cwd=m["cwd"], env=env, stdin=stdin, stdout=fds[0], stderr=fds[1],
-                                 start_new_session=True)
+            p = compat.popen_group(compat.resolve_argv(spec["argv"]), cwd=m["cwd"], env=env, stdin=stdin,
+                                   stdout=fds[0], stderr=fds[1])
             if m.get("status") == "running":  # a dead wrapper's reaper needs this to find the agent
                 m["pgid"] = p.pid
                 _save_meta(m)
             try:
-                return p.wait(timeout_s)
+                return compat.wait(p, timeout_s)  # Ctrl-C must reach us while we wait
             except subprocess.TimeoutExpired:
                 _kill(p)
                 return 124
@@ -442,7 +436,7 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
                         _die(2, "git worktree add failed (does the repo have a commit?)")
                     made_wt = True
                 snap = _snapshot(wt)
-            _put(jd / "prompt.txt", PREAMBLE + "\n\n" + Path(prompt_file).read_text())
+            _put(jd / "prompt.txt", PREAMBLE + "\n\n" + compat.read_prompt(prompt_file))
             for n in ("stdout.txt", "stderr.txt", "out.txt"):
                 _put(jd / n)
             argv, stdin = build_argv(a, lane, mode, jd / "prompt.txt", jd / "out.txt", timeout_s, wt or cwd)
@@ -461,8 +455,9 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
             raise
     if bg:
         code = "import sys; sys.path.insert(0, sys.argv[1]); from lanelib import runner; runner.exec_job(sys.argv[2])"
-        p = subprocess.Popen([sys.executable, "-I", "-c", code, str(SCRIPTS), jid], start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        utf8 = ["-X", "utf8"] if compat.WINDOWS else []  # Windows: never the ANSI code page (see lanes.py)
+        p = compat.popen_group([sys.executable, "-I", *utf8, "-c", code, str(SCRIPTS), jid], detached=True,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         p.returncode = 0  # detached on purpose: nobody waits for it, so no "still running" ResourceWarning
     else:
         exec_job(jid)
@@ -475,10 +470,8 @@ def _reap(m):
     """A background job whose process vanished without finishing is failed, not running forever."""
     if m["status"] == "running" and m.get("pid") and not _alive(m["pid"]):
         if m.get("pgid"):
-            try:  # ponytail: a recycled pgid could hit a stranger; check the leader's start time if it ever bites
-                os.killpg(m["pgid"], signal.SIGKILL)
-            except OSError:
-                pass
+            # ponytail: a recycled pgid could hit a stranger; check the leader's start time if it ever bites
+            compat.reap_group(m["pgid"])
         _finish(m, "failed", None, failure="died")
     return m
 

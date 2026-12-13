@@ -1,6 +1,5 @@
 """State: inventory cache, ledger, job dirs, config, redaction. Stdlib only."""
 import contextlib
-import fcntl
 import json
 import os
 import re
@@ -8,6 +7,8 @@ import secrets
 import tempfile
 import time
 from pathlib import Path
+
+from . import compat
 
 DEFAULT_CONFIG = {"cursor_read_quota": False, "agy_allow_shell": False,
                   "orchestrator_reserve_pct": 3, "prompt_hint": False, "agent_guard": False}
@@ -24,7 +25,12 @@ def CONFIG_PATH() -> Path:
 def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
     try:
-        cfg.update(json.loads(CONFIG_PATH().read_text()))
+        if os.name == "nt":  # Notepad/PowerShell 5 may add a BOM or write UTF-16
+            b = CONFIG_PATH().read_bytes()
+            text = b.decode("utf-16") if b[:2] in (b"\xff\xfe", b"\xfe\xff") else b.decode("utf-8-sig")
+        else:
+            text = CONFIG_PATH().read_text()
+        cfg.update(json.loads(text))
     except (OSError, ValueError):
         pass
     return cfg
@@ -35,7 +41,7 @@ def read_inventory(max_age_s):
     try:
         if max_age_s is not None and time.time() - p.stat().st_mtime > max_age_s:
             return None
-        return json.loads(p.read_text())
+        return json.loads(compat.read_text(p))
     except (OSError, ValueError):
         return None
 
@@ -46,8 +52,8 @@ def _flock(name):
     d.mkdir(parents=True, exist_ok=True)
     fd = os.open(d / name, os.O_WRONLY | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        with compat.exclusive(fd):
+            yield
     finally:
         os.close(fd)  # closing releases the lock
 
@@ -70,7 +76,7 @@ def write_inventory(inv: dict) -> None:
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(inv, f)
-        os.replace(tmp, d / "inventory.json")
+        compat.replace(tmp, d / "inventory.json")
     except BaseException:
         try:
             os.unlink(tmp)
@@ -82,12 +88,15 @@ def write_inventory(inv: dict) -> None:
 def _write_row(row: dict) -> None:
     d = CACHE_DIR()
     d.mkdir(parents=True, exist_ok=True)
-    fd = os.open(d / "ledger.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    try:
-        os.fchmod(fd, 0o600)  # an older ledger may be world-readable
-        os.write(fd, (json.dumps(row) + "\n").encode())
-    finally:
-        os.close(fd)
+    # POSIX O_APPEND writes are atomic; Windows emulates O_APPEND (seek, then write), so rows can overwrite
+    # each other there unless writers take turns
+    with (_flock("ledger.lock") if compat.WINDOWS else contextlib.nullcontext()):
+        fd = os.open(d / "ledger.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            compat.fchmod(fd, 0o600)  # an older ledger may be world-readable
+            os.write(fd, (json.dumps(row) + "\n").encode())
+        finally:
+            os.close(fd)
 
 
 def append_ledger(row: dict) -> None:

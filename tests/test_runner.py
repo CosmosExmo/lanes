@@ -18,7 +18,10 @@ from lanelib import discover, quota, runner, state
 from lanelib.discover import Pool
 
 ROOT = Path(__file__).resolve().parent.parent
-STUBS = ROOT / "tests" / "stubs"
+sys.path.insert(0, str(ROOT / "tests"))
+import _platform  # noqa: E402
+
+STUBS = _platform.stubs_dir()
 ADAPTERS = json.loads((ROOT / "adapters.json").read_text())
 NOW = time.time()
 KIMI = {"pool": "kimi", "cli": "kimi", "provider": None, "model": "k3", "effort": ""}
@@ -37,7 +40,7 @@ class RunnerCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        env = {"HOME": str(self.tmp / "home"), "LANES_CACHE": str(self.tmp / "cache"),
+        env = {**_platform.home_env(self.tmp / "home"), "LANES_CACHE": str(self.tmp / "cache"),
                "LANES_CONFIG": str(self.tmp / "cfg.json"), "STUB_MODE": "nowrite",
                "PATH": f"{STUBS}{os.pathsep}{os.environ['PATH']}"}
         patcher = mock.patch.dict(os.environ, env)
@@ -109,7 +112,7 @@ class EnvArgvTests(RunnerCase):
         argv, stdin = runner.build_argv(ADAPTERS["pi"], pi, "read", pf, out, 60)
         self.assertIn("openai-codex/gpt-6-luna:low", argv)
         self.assertIn("--no-extensions", argv)
-        self.assertEqual(stdin, "/dev/null")
+        self.assertEqual(stdin, os.devnull)
         self.assertEqual(runner.child_env(ADAPTERS["pi"], "read")["PI_SUBAGENT_MAX_DEPTH"], "0")
         oc = {"pool": "chatgpt", "cli": "opencode", "provider": "openai", "model": "gpt-6-luna", "effort": "low"}
         for mode in ("read", "write"):
@@ -236,9 +239,7 @@ class PlanLimitTests(RunnerCase):
     def test_two_simultaneous_starts_with_room_for_one_do_not_both_pass(self):
         """C3 race: fit check and est_cost reservation are one atomic step under reserve.lock."""
         slow = self.tmp / "bin"
-        slow.mkdir()
-        (slow / "codex").write_text("#!/bin/sh\nsleep 2\n")  # job 1 stays running while job 2 asks
-        (slow / "codex").chmod(0o755)
+        _platform.make_stub(slow, "codex", "#!/bin/sh\nsleep 2\n", "import time; time.sleep(2)")  # job 1 stays running
         os.environ["PATH"] = f"{slow}{os.pathsep}{os.environ['PATH']}"
         real_busy, barrier, results = runner._busy_cost, threading.Barrier(2), []
 
@@ -298,7 +299,7 @@ class WorktreeTests(RunnerCase):
         wt.mkdir()
         jd = runner._jobs() / "j1"
         jd.mkdir(parents=True)
-        spec = {"argv": [sys.executable, "-c", "import os;print(os.environ['PWD'], os.getcwd())"], "stdin": "/dev/null"}
+        spec = {"argv": [sys.executable, "-c", "import os;print(os.environ['PWD'], os.getcwd())"], "stdin": os.devnull}
         with mock.patch.dict(os.environ, {"PWD": str(self.tmp)}):
             runner._spawn(spec, {"job": "j1", "cwd": str(wt)}, dict(os.environ), 30)
         self.assertEqual((jd / "stdout.txt").read_text().split(), [str(wt), str(wt.resolve())])
@@ -419,6 +420,7 @@ class ExecTests(RunnerCase):
         self.assertLess(time.time() - t, 3)
         self.assertEqual(runner.wait_jobs(["20200101-000000-dead"], 1)[0]["status"], "unknown")
 
+    @unittest.skipIf(_platform.WINDOWS, "POSIX process groups; Windows: test_compat.test_agent_dies_with_killed_wrapper")
     def test_dead_wrapper_takes_its_agent_process_group_with_it(self):
         """I3: a wrapper that dies leaves the agent (own session) running; reaping must kill that group."""
         slow = self.tmp / "bin"
@@ -448,15 +450,14 @@ class ExecTests(RunnerCase):
 
     def test_timeout_kills_the_job(self):
         slow = self.tmp / "bin"
-        slow.mkdir()
-        (slow / "kimi").write_text("#!/bin/sh\nsleep 30\n")
-        (slow / "kimi").chmod(0o755)
+        _platform.make_stub(slow, "kimi", "#!/bin/sh\nsleep 30\n", "import time; time.sleep(30)")
         os.environ["PATH"] = f"{slow}{os.pathsep}{os.environ['PATH']}"
         t = time.time()
         jid = self.start(timeout_s=1)
         self.assertLess(time.time() - t, 15)
         self.assertEqual((self.meta(jid)["status"], self.meta(jid)["rc"]), ("failed", 124))
 
+    @unittest.skipIf(_platform.WINDOWS, "sends POSIX signals to the test process itself")
     def test_interrupt_kills_the_foreground_child(self):
         slow = self.tmp / "bin"
         slow.mkdir()
@@ -495,7 +496,8 @@ class ExecTests(RunnerCase):
         jid = self.start()
         d = state.CACHE_DIR() / "jobs" / jid
         for n in ("prompt.txt", "argv.json", "meta.json", "stdout.txt", "stderr.txt", "out.txt"):
-            self.assertEqual((d / n).stat().st_mode & 0o777, 0o600, n)
+            if not _platform.WINDOWS:  # no POSIX modes on Windows
+                self.assertEqual((d / n).stat().st_mode & 0o777, 0o600, n)
         self.assertTrue((d / "prompt.txt").read_text().startswith(runner.PREAMBLE))
         self.assertIn("do the thing", (d / "prompt.txt").read_text())
 
@@ -577,6 +579,7 @@ class AnswerTests(RunnerCase):
 
 
 class LedgerTests(RunnerCase):
+    @unittest.skipIf(_platform.WINDOWS, "POSIX file modes; Windows keeps the file in the user's own profile")
     def test_ledger_file_is_private(self):
         """I4"""
         self.start()

@@ -85,7 +85,7 @@ def main(argv):
     if not state.load_config().get("prompt_hint" if mode == "hint" else "agent_guard"):
         return 0
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}")  # not the ANSI code page
     except ValueError:
         return 0
     if not isinstance(payload, dict):

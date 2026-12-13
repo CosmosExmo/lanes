@@ -9,9 +9,12 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-STUBS = ROOT / "tests" / "stubs"
+sys.path.insert(0, str(ROOT / "tests"))
+import _platform  # noqa: E402
+
+STUBS = _platform.stubs_dir()
 sys.path.insert(0, str(ROOT / "scripts"))
-from lanelib import state  # noqa: E402
+from lanelib import compat, state  # noqa: E402
 from lanelib.pick import Candidate  # noqa: E402
 
 NOW = time.time()
@@ -27,7 +30,7 @@ class CliCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home = self.tmp / "home"
         self.home.mkdir()
-        self.env = {"HOME": str(self.home), "LANES_CACHE": str(self.tmp / "cache"),
+        self.env = {**_platform.base_env(), **_platform.home_env(self.home), "LANES_CACHE": str(self.tmp / "cache"),
                     "LANES_CONFIG": str(self.tmp / "cfg.json"), "STUB_MODE": "ok",
                     "PATH": f"{STUBS}{os.pathsep}{os.environ['PATH']}"}
         os.environ.update({k: self.env[k] for k in ("LANES_CACHE", "LANES_CONFIG")})
@@ -115,11 +118,14 @@ class TestCli(CliCase):
         (self.home / ".agents" / "skills").mkdir(parents=True)
         r = self.run_cli("install")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue((real / "keep").is_file() and not real.is_symlink())
+        self.assertTrue((real / "keep").is_file() and not compat.is_link(real))
         link = self.home / ".agents" / "skills" / "lanes"
-        self.assertTrue(link.is_symlink())
-        self.assertEqual(link.resolve(), ROOT)
-        self.assertEqual((self.home / ".local" / "bin" / "lanes").resolve(), ROOT / "scripts" / "lanes.py")
+        self.assertTrue(compat.is_link(link))
+        self.assertEqual(compat.link_target(link), ROOT.resolve())
+        if compat.WINDOWS:  # a .cmd launcher, not a symlink
+            self.assertIn(str(ROOT / "scripts" / "lanes.py"), (self.home / ".local" / "bin" / "lanes.cmd").read_text())
+        else:
+            self.assertEqual((self.home / ".local" / "bin" / "lanes").resolve(), ROOT / "scripts" / "lanes.py")
 
     def test_install_dry_run(self):
         r = self.run_cli("install", "--dry-run")

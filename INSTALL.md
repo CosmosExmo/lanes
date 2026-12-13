@@ -18,7 +18,9 @@ git --version
 python3 --version          # needs 3.9 or newer
 ```
 Without Python 3.9+: on macOS offer `xcode-select --install` (ships python3) or, if they use Homebrew, `brew install python`;
-on Linux use the distro package (`python3`). Wait for the user to finish, then re-check.
+on Linux use the distro package (`python3`); on Windows offer `winget install Python.Python.3.13`. Wait for the user to
+finish, then re-check. On Windows `python3` may be missing or the Microsoft Store stub: use `python` (or `py -3`) for
+every `python3` below.
 
 ## 2. Get the repo
 
@@ -57,7 +59,11 @@ python3 scripts/lanes.py install --dry-run
 ```
 Show the planned links and ask for a yes. Then run `python3 scripts/lanes.py install`.
 - If `~/.local/bin` is not on `PATH` (`command -v lanes` finds nothing), offer to add
-  `export PATH="$HOME/.local/bin:$PATH"` to their shell rc file; edit it only after they agree.
+  `export PATH="$HOME/.local/bin:$PATH"` to their shell rc file; edit it only after they agree. On Windows `install`
+  writes `lanes.cmd` there and prints a `note` when the folder is not on `PATH`; offer to add `%USERPROFILE%\.local\bin`
+  to the user `PATH` (System Properties → Environment Variables, or PowerShell
+  `[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';' + "$HOME\.local\bin", 'User')`),
+  only after they agree. New terminals see it; open ones do not.
 - `install` covers `~/.agents/skills`, `~/.claude/skills`, `$CLAUDE_CONFIG_DIR/skills`, `~/.codex/skills`,
   `~/.gemini/antigravity-cli/skills` and `~/.cursor/skills` when they exist. Other harnesses need one setting that
   adds a skills *root* (a directory that contains skill folders; `~/.agents/skills` contains `lanes` after install):

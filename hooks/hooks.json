@@ -1,11 +1,11 @@
 {
   "hooks": {
     "UserPromptSubmit": [
-      {"hooks": [{"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/lanes_hook.py\" hint", "timeout": 5}]}
+      {"hooks": [{"type": "command", "command": "P=python3; \"$P\" -c \"\" 2>/dev/null || P=python; \"$P\" -c \"\" 2>/dev/null || P=py; \"$P\" \"${CLAUDE_PLUGIN_ROOT}/hooks/lanes_hook.py\" hint", "timeout": 5}]}
     ],
     "PreToolUse": [
       {"matcher": "Agent|Task",
-       "hooks": [{"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/lanes_hook.py\" guard", "timeout": 5}]}
+       "hooks": [{"type": "command", "command": "P=python3; \"$P\" -c \"\" 2>/dev/null || P=python; \"$P\" -c \"\" 2>/dev/null || P=py; \"$P\" \"${CLAUDE_PLUGIN_ROOT}/hooks/lanes_hook.py\" guard", "timeout": 5}]}
     ]
   }
 }

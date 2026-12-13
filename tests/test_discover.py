@@ -15,6 +15,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from lanelib import discover, state
+
+sys.path.insert(0, str(ROOT / "tests"))
+import _platform  # noqa: E402
 from lanelib.discover import Pool
 from lanelib.quota import Window
 
@@ -30,9 +33,9 @@ class Base(unittest.TestCase):
         self.home = self.tmp / "home"
         self.home.mkdir()
         self.log = self.tmp / "stub.log"
-        env = {"HOME": str(self.home), "LANES_CACHE": str(self.tmp / "cache"),
+        env = {**_platform.home_env(self.home), "LANES_CACHE": str(self.tmp / "cache"),
                "LANES_CONFIG": str(self.tmp / "config.json"), "STUB_LOG": str(self.log),
-               "PATH": f"{ROOT / 'tests' / 'stubs'}{os.pathsep}{os.environ['PATH']}"}
+               "PATH": f"{_platform.stubs_dir()}{os.pathsep}{os.environ['PATH']}"}
         p = mock.patch.dict(os.environ, env)
         p.start()
         self.addCleanup(p.stop)
@@ -571,12 +574,14 @@ class Misc(Base):
         self.assertEqual(Pool.from_dict(json.loads(json.dumps(p.to_dict()))), p)
         self.assertEqual(Pool("x", "c", "usable", "subscription", False, [], [], "", 1.0).access, [])
 
+    @unittest.skipUnless(shutil.which("sh") and shutil.which("cat") and shutil.which("sleep"), "needs sh, cat, sleep on PATH")
     def test_run_cmd_never_raises(self):
         r = discover.run_cmd(["sh", "-c", "echo out; exit 3"], 5)
         self.assertEqual((r.returncode, r.stdout.strip()), (3, "out"))
         self.assertEqual(discover.run_cmd(["sleep", "5"], 0.2).returncode, 124)
         self.assertNotEqual(discover.run_cmd(["no-such-cli-xyz"], 5).returncode, 0)
 
+    @unittest.skipUnless(shutil.which("sh") and shutil.which("cat") and shutil.which("sleep"), "needs sh, cat, sleep on PATH")
     def test_run_cmd_stdin_and_env(self):
         f = self.tmp / "in.txt"
         f.write_text("hello")
