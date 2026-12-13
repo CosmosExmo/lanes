@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.2.0 — 2026-12-13
+
+- Native Windows support, no WSL needed. `install` writes `lanes.cmd` (cmd, PowerShell) and an extensionless `lanes`
+  (Git Bash) into `~/.local/bin` and links the skill folders as junctions, so no admin rights or Developer Mode. Agents
+  run in a job object (killing lanes ends them and everything they started), Ctrl-C stops a foreground job, npm CLIs
+  such as `codex` start as `node <script>` so a prompt reaches them intact, and lanes refuses to pass a prompt through
+  any other `.cmd`/`.bat` wrapper or past the 32,767-character command-line limit. A `run --bg` job outlives the
+  command that started it, also when lanes was started as `python scripts\lanes.py`. Prompt files and `config.json`
+  may be UTF-8 (with or without a BOM) or UTF-16 with any line ends. See the README's Windows section.
+- Claude's quota reads again with claude 2.1.346, which added "· day 5 of 7" and writes "Dec 15, 9pm". Before, the
+  anthropic pool showed `quota_unknown`.
+- agy's quota reads again with agy 1.5.30, which leaves the reset time out of an untouched window. Before, both Google
+  pools showed `quota_unknown`.
+- A Claude reset time printed in UTC is read as UTC even where the time-zone database is missing.
+- The Claude Code hooks fall back to `python`, then `py`, when `python3` is missing or is the Microsoft Store stub.
+
 ## 2.1.3 — 2026-12-01
 
 - agy jobs no longer fail with "tools denied: command; empty answer" when the model calls the shell instead of its file tools. Read and write modes now deny shell commands outright, so the model gets an error and goes on with its file tools instead of headless agy ending the turn. No new permissions; `agy_allow_shell` jobs are unchanged. A model that still gives up now says so in its answer, so read the answer, not just the status.

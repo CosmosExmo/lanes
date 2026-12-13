@@ -81,7 +81,7 @@ starting `--bg` jobs and waiting for them.
 
 ## Lanes in other pools
 
-Run `lanes` if it is on PATH, otherwise `python3 <skill dir>/scripts/lanes.py`
+Run `lanes` if it is on PATH, otherwise `python3 <skill dir>/scripts/lanes.py` (on Windows `python` or `py -3` when `python3` is missing)
 (`lanes install --bin-only` puts it on PATH). Python 3, stdlib only. To update: `lanes update`. It prints what changed since the installed version: tell the user
 in a few lines, offer every new option it names, and change `~/.config/lanes/config.json` only after they agree.
 Remind them to restart their agent sessions. To install for a new user, follow `INSTALL.md`.

@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import state
+from . import compat, state
 from .quota import (Window, effective_used, parse_agy_usage, parse_claude_usage,
                     parse_codex_ratelimits, parse_cursor_usage)
 
@@ -71,8 +71,7 @@ def run_cmd(argv, timeout, env=None, stdin_path=None):
     `env` is the complete child environment (None inherits); stdin is /dev/null unless given."""
     stdin = open(stdin_path) if stdin_path else subprocess.DEVNULL
     try:
-        return subprocess.run(argv, capture_output=True, text=True, errors="replace",
-                              timeout=timeout, env=env, stdin=stdin)
+        return compat.run_captured(compat.resolve_argv(argv), timeout, env=env, stdin=stdin)
     except subprocess.TimeoutExpired as e:
         out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
         return subprocess.CompletedProcess(argv, 124, out, "timeout")
@@ -138,7 +137,7 @@ def _new(pid, cli, now, billing="subscription"):
 
 def _gate(p, a):
     """True (and p marked) when the CLI is missing or its --help lacks a flag the adapter needs."""
-    if not shutil.which(a["bin"]):
+    if not compat.which(a["bin"]):
         p.status = "not_installed"
         return True
     r = run_cmd([a["bin"]] + a["help_cmd"][1:], 20, child_env(a))
@@ -205,7 +204,8 @@ def _read_codex(a, now):
     """-> (windows, overage) via `codex app-server` JSON-RPC over stdio, 10 s budget."""
     msgs = [{"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "lanes", "version": VERSION}}},
             {"method": "initialized"}, {"id": 2, "method": "account/rateLimits/read"}]
-    p = subprocess.Popen([a["bin"], "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    spawn = compat.popen_group if compat.WINDOWS else subprocess.Popen  # Windows: a job, so node's codex.exe dies too
+    p = spawn(compat.resolve_argv([a["bin"], "app-server"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.DEVNULL, text=True, env=child_env(a))
     q = queue.Queue()
 
@@ -230,7 +230,10 @@ def _read_codex(a, now):
             if isinstance(m, dict) and m.get("id") == 2:
                 return parse_codex_ratelimits(m["result"])  # KeyError on an error reply
     finally:
-        p.kill()
+        if compat.WINDOWS:
+            compat.kill_tree(p.pid, p)
+        else:
+            p.kill()
         p.wait()
         for f in (p.stdin, p.stdout):
             try:
@@ -580,6 +583,8 @@ def _probe(adapters, pool, cli=None):
         argv = fill_template(a["run"]["read"], model=model, effort="low", prompt=PROBE_PROMPT,
                              prompt_file=pf, out=out, provider=acc["provider"] or "", timeout="60", cwd=json.dumps(d)[1:-1])
         argv += a.get("nesting_guard", [])
+        if compat.launcher_problem(argv, has_prompt="{prompt}" in json.dumps(a["run"]["read"])):
+            return False, False  # Windows: a batch-file CLI cannot take the prompt safely
         r = run_cmd(argv, 120, child_env(a, "read"), pf if a["stdin"] == "prompt" else None)
         try:
             text = r.stdout + r.stderr + Path(out).read_text()

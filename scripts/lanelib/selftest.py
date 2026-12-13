@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import discover, state
+from . import compat, discover, state
 
 SKILL = "lanes"
 _VER = re.compile(r"\d+(?:\.\d+)+")
@@ -33,7 +33,7 @@ def selftest(adapters: dict, live: bool) -> list:
     inv = (state.read_inventory(None) or {}).get("pools") or {}
     rows = []
     for cli, a in adapters.items():
-        if shutil.which(a["bin"]) is None:
+        if compat.which(a["bin"]) is None:
             rows.append(_row(cli, a, False, status="not_installed"))
             continue
         ver = discover.run_cmd(a["version_cmd"], 30)
@@ -64,20 +64,80 @@ def failed(rows, adapters):
 
 
 def _link(target: Path, src: Path, repo: Path, dry):
-    """Symlink target -> src. Never touches a non-symlink; replaces only our own or broken links."""
-    if target.is_symlink():
-        if target.resolve() == src.resolve():
+    """Symlink target -> src (a junction for a directory on Windows). Never touches a non-link;
+    replaces only our own or broken links."""
+    if compat.is_link(target):
+        real = compat.link_target(target)
+        if real == src.resolve():
             return None
-        if target.exists() and repo not in target.resolve().parents and target.resolve() != repo:
+        if target.exists() and repo not in real.parents and real != repo:
             return f"skip {target} (foreign symlink)"
         if not dry:
-            target.unlink()
+            compat.remove_link(target)
     elif target.exists():
         return f"skip {target} (not a symlink)"
     if not dry:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.symlink_to(src)
+        if compat.WINDOWS and src.is_dir():
+            try:
+                compat.make_dir_link(target, src)
+            except OSError as e:  # a network share or non-NTFS volume: say so, go on with the other links
+                return f"skip {target} ({e})"
+        else:
+            target.symlink_to(src)
     return f"link {target} -> {src}"
+
+
+_SHIM_MARK = "lanes launcher"
+
+
+def _batch_path(path):
+    """A path cmd.exe reads back correctly from a .cmd file: cmd decodes batch files in the console code page,
+    not UTF-8, so a non-ASCII path (C:\\Users\\Şükrü) goes in as its ASCII 8.3 short name when it has one."""
+    s = str(path)
+    if not s.isascii():
+        import ctypes
+        buf = ctypes.create_unicode_buffer(32768)
+        if ctypes.windll.kernel32.GetShortPathNameW(s, buf, len(buf)) and buf.value.isascii():
+            s = buf.value
+    return s.replace("%", "%%")  # cmd expands %...% even inside quotes
+
+
+def _write_launcher(target: Path, body: bytes, script: Path, dry):
+    """Write a launcher, rewriting only one lanes wrote itself."""
+    if target.exists():
+        try:
+            old = target.read_bytes()
+        except OSError:
+            old = b""
+        if _SHIM_MARK.encode() not in old:
+            return f"skip {target} (not written by lanes)"
+        if old.replace(b"\r\n", b"\n") == body.replace(b"\r\n", b"\n"):
+            return None
+    if not dry:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+    return f"write {target} -> {script}"
+
+
+def _shims(bindir: Path, script: Path, dry):
+    """Windows launchers instead of a symlinked script (no shebangs there; symlinks need admin or Developer
+    Mode): lanes.cmd for cmd and PowerShell, and an extensionless sh script for Git Bash, which ignores
+    PATHEXT and so never finds lanes.cmd (npm installs the same pair)."""
+    import ctypes
+    import sys
+    py, sc = _batch_path(sys.executable), _batch_path(script)
+    cmd = f'@echo off\r\nrem {_SHIM_MARK}\r\n"{py}" -X utf8 "{sc}" %*\r\n'
+    try:
+        cmd_bytes = cmd.encode(f"cp{ctypes.windll.kernel32.GetOEMCP()}")
+    except (UnicodeEncodeError, LookupError):
+        cmd_bytes = None
+    q = lambda s: "'" + str(s).replace("\\", "/").replace("'", "'\\''") + "'"  # sh single quotes
+    sh = f"#!/bin/sh\n# {_SHIM_MARK}\nexec {q(sys.executable)} -X utf8 {q(script)} \"$@\"\n".encode()
+    acts = [_write_launcher(bindir / "lanes.cmd", cmd_bytes, script, dry) if cmd_bytes is not None
+            else f"skip {bindir / 'lanes.cmd'} (path not representable in the console code page)"]
+    acts.append(_write_launcher(bindir / "lanes", sh, script, dry))
+    return acts
 
 
 def install(repo: Path, bin_only=False, dry=False) -> list:
@@ -86,7 +146,10 @@ def install(repo: Path, bin_only=False, dry=False) -> list:
     script = repo / "scripts" / "lanes.py"
     if not dry:
         script.chmod(script.stat().st_mode | 0o111)
-    acts = [_link(home / ".local" / "bin" / "lanes", script, repo, dry)]
+    if compat.WINDOWS:
+        acts = _shims(home / ".local" / "bin", script, dry)
+    else:
+        acts = [_link(home / ".local" / "bin" / "lanes", script, repo, dry)]
     if not bin_only:
         dirs = [home / ".agents/skills", home / ".claude/skills", home / ".codex/skills",
                 home / ".gemini/antigravity-cli/skills", home / ".cursor/skills"]
@@ -97,6 +160,11 @@ def install(repo: Path, bin_only=False, dry=False) -> list:
             if d.is_dir() and d.resolve() not in seen:
                 seen.add(d.resolve())
                 acts.append(_link(d / SKILL, repo, repo, dry))
+    bindir = home / ".local" / "bin"
+    on_path = any(os.path.normcase(os.path.abspath(p)) == os.path.normcase(str(bindir))
+                  for p in os.environ.get("PATH", "").split(os.pathsep) if p)
+    if compat.WINDOWS and not on_path:  # POSIX: INSTALL.md has the agent check `command -v lanes`
+        acts.append(f"note {bindir} is not on PATH: add it so `lanes` runs from any shell")
     return [state.redact(x) for x in acts if x]
 
 

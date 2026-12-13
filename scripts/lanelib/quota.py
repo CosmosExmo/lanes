@@ -1,7 +1,9 @@
 """Pure quota parsers and pace math: CLI usage output -> normalized Windows."""
+import os
 import re
+import time
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
 
@@ -31,10 +33,13 @@ def window_name(length_min):
 
 
 _LINE = re.compile(
-    r"^Current (session|week)(?: \(([^)]*)\))?: (\d+(?:\.\d+)?)% used\s*·\s*resets (.+?) \(([\w/+-]+)\)\s*$",
+    # extra "· ..." segments (2.1.346 added "· day 5 of 7") are skipped; each one starts at a "·" and ends
+    # before the next, so the pattern stays linear on any input
+    r"^Current (session|week)(?: \(([^)]*)\))?: (\d+(?:\.\d+)?)% used[^\S\n]*(?:·(?![^\S\n]*resets )[^·\n]*)*"
+    r"·[^\S\n]*resets (.+?) \(([\w/+-]+)\)\s*$",
     re.M,
 )
-_RESET = re.compile(r"^(?:([A-Za-z]{3}) (\d{1,2}) at )?(\d{1,2})(?::(\d{2}))?\s*([ap]m)$", re.I)
+_RESET = re.compile(r"^(?:([A-Za-z]{3}) (\d{1,2})(?: at|,) )?(\d{1,2})(?::(\d{2}))?\s*([ap]m)$", re.I)
 _MONTHS = {m: i for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 
@@ -63,12 +68,41 @@ def _claude_reset(text, tz, now):
     return None
 
 
+class _LocalZone(tzinfo):
+    """The machine's own time zone, DST rules included, as the OS knows it (time.localtime)."""
+
+    def utcoffset(self, dt):
+        t = time.mktime((dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, 0, 0, -1))
+        return timedelta(seconds=time.localtime(t).tm_gmtoff)
+
+    def dst(self, dt):
+        return timedelta(0)
+
+    def tzname(self, dt):
+        return "local"
+
+    def fromutc(self, dt):
+        t = (dt.replace(tzinfo=None) - datetime(1970, 1, 1)).total_seconds()
+        return dt + timedelta(seconds=time.localtime(t).tm_gmtoff)
+
+
+def _zone(name):
+    """ZoneInfo(name), or None when the zone is unknown (the line is skipped). Windows has no tz database
+    unless the `tzdata` package is installed; there, since Claude prints the machine's own zone, the OS's
+    local zone (with its DST rules) stands in for it."""
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        if name.upper() in ("UTC", "ETC/UTC", "GMT", "ETC/GMT"):
+            return timezone.utc  # never the local zone: that would shift the reset by the local offset
+        return _LocalZone() if os.name == "nt" else None
+
+
 def parse_claude_usage(text, now):
     out = []
     for kind, label, pct, reset, zone in _LINE.findall(text):
-        try:
-            tz = ZoneInfo(zone)
-        except Exception:
+        tz = _zone(zone)
+        if tz is None:
             continue
         t = _claude_reset(reset, tz, now)
         if t is None:
@@ -115,8 +149,10 @@ def parse_agy_usage(data):
             if n is None:
                 continue
             frac = min(1.0, max(0.0, float(b["remaining_fraction"])))
-            pools.setdefault(key, []).append(
-                Window(window_name(n), 100 * (1 - frac), parse_iso(b["reset_time"]), n))
+            # agy 1.5.30 leaves reset_time out of an untouched window: a full window ahead. A used window
+            # without one is still an error (KeyError), so the pool reads as quota-unknown, as before.
+            reset = time.time() + n * 60 if frac >= 1.0 and not b.get("reset_time") else parse_iso(b["reset_time"])
+            pools.setdefault(key, []).append(Window(window_name(n), 100 * (1 - frac), reset, n))
     return pools
 
 

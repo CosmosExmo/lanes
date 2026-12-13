@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import unittest
 from datetime import datetime
@@ -43,6 +44,41 @@ class QuotaCase(unittest.TestCase):
                          datetime(2027, 1, 1, 17, 50, tzinfo=IST).timestamp())
         self.assertEqual(ws["weekly"].resets_at,
                          datetime(2027, 1, 2, 8, 0, tzinfo=IST).timestamp())
+
+    def test_claude_usage_2_1_346_format(self):
+        # claude 2.1.346: an extra "· day N of 7 ·" segment and "Dec 15, 9pm" instead of "Dec 15 at 9pm"
+        now = datetime(2026, 12, 13, 3, 0, tzinfo=IST)
+        text = ("Current session: 4% used · resets 5:50am (Europe/Istanbul)\n"
+                "Current week (all models): 57% used · day 5 of 7 · resets Dec 15, 9pm (Europe/Istanbul)\n"
+                "Current week (Fable): 39% used · resets Dec 15, 9pm (Europe/Istanbul)\n")
+        ws = {w.name: w for w in quota.parse_claude_usage(text, now)}
+        self.assertEqual(set(ws), {"5h", "weekly", "weekly:fable"})
+        self.assertEqual(ws["weekly"].used_pct, 57.0)
+        self.assertEqual(ws["weekly"].resets_at, datetime(2026, 12, 15, 21, 0, tzinfo=IST).timestamp())
+        self.assertEqual(ws["weekly:fable"].used_pct, 39.0)
+        self.assertEqual(ws["5h"].resets_at, datetime(2026, 12, 13, 5, 50, tzinfo=IST).timestamp())
+
+    @unittest.skipUnless(os.name == "nt", "the local-zone fallback is Windows-only")
+    def test_claude_zone_missing_falls_back_to_local_offset(self):
+        # Windows without the tzdata package has no IANA database: use the machine's own UTC offset
+        from unittest import mock
+        now = datetime(2026, 12, 13, 3, 0, tzinfo=IST)
+        with mock.patch.object(quota, "ZoneInfo", side_effect=Exception("no tzdata")):
+            ws = quota.parse_claude_usage("Current week (all models): 57% used · resets Dec 15, 9pm (Europe/Istanbul)", now)
+        self.assertEqual(len(ws), 1)
+        local = datetime.now().astimezone().tzinfo
+        self.assertEqual(ws[0].resets_at, datetime(2026, 12, 15, 21, 0, tzinfo=local).timestamp())
+
+    def test_agy_bucket_without_reset_time(self):
+        # agy 1.5.30 leaves reset_time out of an untouched window
+        d = json.loads(fx("agy_usage.json"))
+        b = d["command"]["data"]["groups"][1]["buckets"][1]
+        b.pop("reset_time")
+        b["remaining_fraction"] = 1
+        pools = quota.parse_agy_usage(d)
+        w = {x.name: x for x in pools["google:claude-gpt"]}["5h"]
+        self.assertEqual(w.used_pct, 0.0)
+        self.assertGreater(w.resets_at, datetime.now().timestamp())
 
     def test_claude_usage_unknown_format_returns_empty(self):
         now = datetime(2026, 11, 26, 14, 0, tzinfo=IST)

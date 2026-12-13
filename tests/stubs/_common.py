@@ -16,8 +16,28 @@ def log(name):
     NAME = name
     p = os.environ.get("STUB_LOG")
     if p:
-        with open(p, "a") as f:
-            f.write(json.dumps([name] + sys.argv[1:]) + "\n")
+        line = (json.dumps([name] + sys.argv[1:]) + "\n").encode()
+        fd = os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0))
+        try:
+            if os.name == "nt":  # Windows O_APPEND is seek+write: parallel stubs would overwrite each other
+                import msvcrt
+                import time
+                while True:
+                    try:
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as e:
+                        if e.errno not in (13, 36):  # EACCES, EDEADLOCK: held by another stub
+                            raise
+                        time.sleep(0.01)
+                os.lseek(fd, 0, os.SEEK_END)
+                os.write(fd, line)
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                os.write(fd, line)
+        finally:
+            os.close(fd)
 
 
 def has(flag):

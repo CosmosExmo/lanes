@@ -10,6 +10,29 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 
+if os.name == "nt" and not sys.flags.utf8_mode and __name__ == "__main__" and not os.environ.get("LANES_UTF8_REEXEC"):
+    # Windows defaults to the ANSI code page (cp1254, cp1252...): prompt files, child output and JSON would be
+    # read and written in it, and claude reads the prompt file on stdin as UTF-8. Re-run in UTF-8 mode.
+    # (The lanes.cmd launcher passes -X utf8 itself, so this runs only for `python scripts/lanes.py`.)
+    import subprocess
+    from lanelib import compat
+    if hasattr(sys, "orig_argv"):  # 3.10+
+        _argv = sys.orig_argv[1:]
+    else:  # 3.9: keep the isolation flags sys.argv lost
+        _argv = [f for f, on in (("-I", sys.flags.isolated), ("-E", sys.flags.ignore_environment),
+                                 ("-s", sys.flags.no_user_site)) if on and not (f != "-I" and sys.flags.isolated)]
+        _argv += sys.argv
+    _child = subprocess.Popen([sys.executable, "-X", "utf8", *_argv], env={**os.environ, "LANES_UTF8_REEXEC": "1"})
+    if "--bg" not in sys.argv:  # a --bg wrapper must outlive us even where it cannot break away from our job
+        compat.attach_kill_on_close(_child)  # killing this process must also end the real lanes and its agent
+    while True:
+        try:
+            raise SystemExit(compat.wait(_child))
+        except KeyboardInterrupt:  # Ctrl-C reaches both; the child handles it (it kills its agent), we wait
+            continue
+
+os.environ.pop("LANES_UTF8_REEXEC", None)  # only this process skips the re-exec, not the agents it starts
+
 from lanelib import discover, pick, runner, selftest, state  # noqa: E402
 
 

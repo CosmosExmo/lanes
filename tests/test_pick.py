@@ -16,6 +16,8 @@ from lanelib.discover import Pool
 from lanelib.pick import Request
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+import _platform  # noqa: E402
 ADAPTERS = json.loads((ROOT / "adapters.json").read_text())
 CAPS = {"models": [
     {"pattern": "gpt-6-luna", "pool": "chatgpt", "tiers": ["T0", "T1"], "strengths": []},
@@ -164,9 +166,9 @@ class PickCase(unittest.TestCase):
         # end to end: real discover() output (stub claude, weekly:fable at 100%) -> rank
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
-        env = {"HOME": d, "LANES_CACHE": d + "/cache", "LANES_CONFIG": d + "/config.json",
+        env = {**_platform.home_env(d), "LANES_CACHE": d + "/cache", "LANES_CONFIG": d + "/config.json",
                "STUB_MODE": "fable_full", "STUB_PI_READY": "", "STUB_OC": "deepseek:key",
-               "PATH": f"{ROOT / 'tests' / 'stubs'}{os.pathsep}{os.environ['PATH']}"}
+               "PATH": f"{_platform.stubs_dir()}{os.pathsep}{os.environ['PATH']}"}
         with mock.patch.dict(os.environ, env):
             for k in ADAPTERS["claude"]["env_strip"]:
                 os.environ.pop(k, None)
