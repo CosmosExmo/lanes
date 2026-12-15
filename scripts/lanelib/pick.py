@@ -30,11 +30,22 @@ def base(model):
     return EFFORT_SUFFIX.sub("", model)
 
 
+PRERELEASE = {"preview", "exp", "experimental", "alpha", "beta", "rc"}
+
+
 def version_key(model):
-    """Newer first when compared with max(): the numbers in the slug, then the plain name over a longer variant
-    (gpt-6.2-sol > gpt-6-sol > gpt-5.6-sol; claude-sonnet-5-5 > claude-sonnet-5; x-1 > x-1-preview)."""
+    """Newer first when compared with max(): the version numbers in the slug, then a stable model over a
+    prerelease of the same version, then the plain name over a longer variant (gpt-6.2-sol > gpt-6-sol >
+    gpt-5.6-sol; claude-sonnet-5-5 > claude-sonnet-5; x-4-flash > x-4-flash-preview-09-2026). Numbers of four or
+    more digits are dates or snapshots, not versions; nothing after a prerelease word counts."""
     b = base(model)
-    return tuple(int(n) for n in re.findall(r"\d+", b)), -len(b)
+    nums, pre = [], False
+    for tok in re.split(r"[-_]", b):
+        if tok.lower() in PRERELEASE:
+            pre = True
+            break
+        nums += [int(n) for n in re.findall(r"\d+", tok) if len(n) <= 3]
+    return tuple(nums), not pre, -len(b)
 
 
 def pool_rules(entries, pool_id):
@@ -50,9 +61,11 @@ def owner(model, rules):
 
 def choose(hits, models, effort, suffix_style):
     """Newest model among a rule's hits; with an effort-suffix CLI, that model's slug for this effort."""
+    if suffix_style:  # the newest model that has this effort's slug, before a newer one at another effort
+        with_eff = [m for m in hits if f"{base(m)}-{effort}" in models]
+        if with_eff:
+            return f"{base(max(with_eff, key=version_key))}-{effort}"
     b = base(max(hits, key=version_key))
-    if suffix_style and f"{b}-{effort}" in models:
-        return f"{b}-{effort}"
     return b if b in models else next(m for m in hits if base(m) == b)
 
 
@@ -141,16 +154,19 @@ def cheapest_model(acc, rules, effort="low"):
 
 def unmapped(pools, caps):
     """Models a live pool lists that no rule of that pool claims, so they are never routed:
-    [{pool, cli, provider, model}] with effort suffixes folded. Only the pool's first access entry counts (its
-    official CLI, or the router that is its only way in): routers such as opencode also list models the
-    subscription does not serve. Pools without any rule (api:*, unknown:*) are skipped: they are not routed by
-    model at all."""
+    [{pool, cli, provider, model}] with effort suffixes folded. Only the lists of the CLI the pool's rules name
+    count (codex for chatgpt, pi for xai, ...): a router such as opencode lists its provider's whole catalog,
+    much of which the subscription does not serve. Pools without any rule (api:*, unknown:*) are skipped: they
+    are not routed by model at all."""
     out = {}
     for p in pools.values():
         rules = pool_rules(caps["models"], p.id)
         if p.status in DEAD or not rules:
             continue
-        for acc in (p.access or [{"cli": p.cli, "provider": None, "models": p.models}])[:1]:
+        clis = {r.get("cli") for r in rules}
+        for acc in p.access or [{"cli": p.cli, "provider": None, "models": p.models}]:
+            if acc["cli"] not in clis:
+                continue
             for m in acc["models"]:
                 if owner(m, rules) is None:
                     out.setdefault((p.id, base(m)), {"pool": p.id, "cli": acc["cli"],

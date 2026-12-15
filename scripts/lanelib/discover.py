@@ -573,13 +573,16 @@ def _probe(adapters, pool, cli=None):
     pm = a["probe_model"]
     if isinstance(pm, dict):  # per-provider pick for CLIs that route several providers
         pm = pm.get(acc["provider"])
-    # the cheapest model the rules route (a CLI may list a restricted model first, and a pinned pick goes stale
-    # when the model is retired); then the adapter's pin when listed; then the first listed model
-    try:
-        ruled = pick.cheapest_model(acc, pick.pool_rules(pick.load_caps()["models"], pool.id))
-    except (OSError, ValueError, KeyError):
-        ruled = None
-    model = ruled or (pm if pm and (not acc["models"] or pm in acc["models"]) else (acc["models"] or [""])[0])
+    # the adapter's pin while the CLI still lists it (known to work on a plain plan); once it is retired, the
+    # cheapest model the rules route (a CLI may list a restricted model first); then the first listed model
+    if pm and (not acc["models"] or pm in acc["models"]):
+        model = pm
+    else:
+        try:
+            model = pick.cheapest_model(acc, pick.pool_rules(pick.load_caps()["models"], pool.id))
+        except (OSError, ValueError, KeyError):
+            model = None
+        model = model or (acc["models"] or [""])[0]
     if not model:
         return False, False
     with tempfile.TemporaryDirectory() as d:

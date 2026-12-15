@@ -186,7 +186,7 @@ class PickCase(unittest.TestCase):
 
 
 FAMILY = {"models": [
-    {"pattern": "gpt-*-luna*", "pool": "chatgpt", "tiers": ["T0"], "strengths": []},
+    {"pattern": "gpt-*-luna*", "pool": "chatgpt", "cli": "codex", "tiers": ["T0"], "strengths": []},
     {"pattern": "gpt-*-sol*", "pool": "chatgpt", "tiers": ["T1", "T2"], "strengths": []},
     {"pattern": "gpt-5.5*", "pool": "chatgpt", "tiers": [], "strengths": []},
     {"pattern": "gemini-*-flash*", "pool": "google:gemini", "tiers": ["T0"], "strengths": []},
@@ -205,6 +205,13 @@ class FamilyRules(unittest.TestCase):
         self.assertGreater(pick.version_key("claude-sonnet-5-5"), pick.version_key("claude-sonnet-5"))
         self.assertGreater(pick.version_key("gemini-4-neon"), pick.version_key("gemini-4-neon-preview"))
         self.assertEqual(pick.version_key("gemini-4-neon-high"), pick.version_key("gemini-4-neon"))
+        self.assertEqual(max(["gemini-4-flash-preview-09-2026", "gemini-4-flash"], key=pick.version_key), "gemini-4-flash")
+        self.assertEqual(max(["claude-opus-4-5-20251101", "claude-opus-5-5"], key=pick.version_key), "claude-opus-5-5")
+        self.assertGreater(pick.version_key("gemini-4.2-flash-preview"), pick.version_key("gemini-4-flash"))
+
+    def test_effort_slug_beats_a_newer_model_at_another_effort(self):
+        p = pool("google:gemini", [W(10, 72)], cli="agy", models=("gemini-4.2-flash-high", "gemini-4-flash-low"))
+        self.assertEqual(frank([p], Request("T0", "read", "x"))[0].model, "gemini-4-flash-low")
 
     def test_newest_model_of_the_family_wins(self):
         p = pool(windows=[W(10, 72)], models=("gpt-5.6-sol", "gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna"))
@@ -231,18 +238,23 @@ class FamilyRules(unittest.TestCase):
               "kimi": pool("kimi", cli="kimi", models=("kimi-x",), status="not_logged_in")}
         agy_pool = pool("google:claude-gpt", cli="agy", models=("claude-haiku-5-5-low", "claude-haiku-5-5-high"))
         ps[agy_pool.id] = agy_pool
-        caps = {"models": FAMILY["models"] + [{"pattern": "kimi-*", "pool": "kimi", "tiers": ["T1"], "strengths": []},
-                                              {"pattern": "claude-opus-*", "pool": "google:claude-gpt", "tiers": ["T2"],
+        caps = {"models": FAMILY["models"] + [{"pattern": "kimi-*", "pool": "kimi", "cli": "kimi", "tiers": ["T1"], "strengths": []},
+                                              {"pattern": "claude-opus-*", "pool": "google:claude-gpt", "cli": "agy", "tiers": ["T2"],
                                                "strengths": []}]}
         got = pick.unmapped(ps, caps)
         self.assertEqual([(u["pool"], u["model"]) for u in got],
                          [("chatgpt", "gpt-7-nova"), ("google:claude-gpt", "claude-haiku-5-5")])
 
-    def test_unmapped_ignores_router_only_models(self):
+    def test_unmapped_ignores_router_catalogs(self):
+        caps = FAMILY
         p = Pool("chatgpt", "codex", "usable", "subscription", False, [], ["gpt-6-luna"], "", NOW,
                  [{"cli": "codex", "provider": None, "models": ["gpt-6-luna"]},
                   {"cli": "opencode", "provider": "openai", "models": ["gpt-6-luna", "o9-mini"]}])
-        self.assertEqual(pick.unmapped({"chatgpt": p}, FAMILY), [])
+        self.assertEqual(pick.unmapped({"chatgpt": p}, caps), [])
+        # codex missing: the opencode route is the pool's only way in, and its catalog still is not reported
+        only = Pool("chatgpt", "opencode", "usable", "subscription", False, [], ["o9-mini"], "", NOW,
+                    [{"cli": "opencode", "provider": "openai", "models": ["gpt-6-luna", "o9-mini", "gpt-4o"]}])
+        self.assertEqual(pick.unmapped({"chatgpt": only}, caps), [])
 
     def test_issue_url_carries_names_only(self):
         from urllib.parse import parse_qs, urlparse
