@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.3.0 — 2026-12-16
+
+- New model versions are routed the day your CLI lists them. `capabilities.json` rules name model families
+  (`gpt-*-sol*`, `gemini-*-flash*`, `grok-*`) instead of exact versions, and `pick` takes the newest model of the
+  cheapest rule for the tier. Before, a new version matched no rule and was never used, and when the listed
+  versions were retired the pool silently dropped out of `pick`; ChatGPT T2 jobs also went to the oldest Sol model
+  (`gpt-5.6-sol`) instead of `gpt-6.2-sol`.
+- A model belongs to the first rule of its pool that matches it. A T1 job no longer lands on a Flash model through
+  the broad Gemini rule, and a rule with no tiers keeps legacy, gated and Live-only slugs out of routing.
+- Rules updated for Dec 2026 across every pool: GPT-6.x Luna/Terra/Sol/Astra, Gemini 4 (Flash and Hydrogen as the
+  cheap lanes; `gemini-4-live` excluded), Claude 5.5 on agy and Cursor, Composer, Kimi K3.x, GLM 5.x, Grok 4.7
+  (retired Grok slugs excluded), Qwen.
+- Probes use the cheapest model the rules route instead of a pinned model that can be retired, so a probe no longer
+  falls back to whatever model the CLI lists first.
+- `lanes unmapped [--ack]`: models a pool lists that no rule covers, with a prefilled GitHub issue link (model,
+  pool and CLI names only). `discover` and `pick` mention them in one stderr line; the agent asks you once, after
+  your task, whether to report them, and `--ack` keeps them from being raised again. Nothing to configure.
+
 ## 2.2.0 — 2026-12-13
 
 - Native Windows support, no WSL needed. `install` writes `lanes.cmd` (cmd, PowerShell) and an extensionless `lanes`

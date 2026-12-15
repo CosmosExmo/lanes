@@ -512,10 +512,27 @@ class Discover(Base):
             access=[{"cli": "opencode", "provider": provider, "models": models}], models=models)
         with mock.patch.object(discover, "run_cmd", side_effect=lambda argv, *a, **k: seen.append(argv) or ok):
             self.assertTrue(discover.probe(self.adapters, mk(["gpt-5.6-cyber", "gpt-5.6-luna"])))
-            self.assertTrue(discover.probe(self.adapters, mk(["gpt-5.6-cyber", "gpt-6-sol"])))  # pick gone: first listed
-            self.assertTrue(discover.probe(self.adapters, mk(["glm-5.3"], "zai-coding-plan")))  # no pick for this provider
+            self.assertTrue(discover.probe(self.adapters, mk(["gpt-5.6-cyber", "gpt-6-sol"])))  # pin gone: cheapest rule
+            self.assertTrue(discover.probe(self.adapters, mk(["gpt-5.6-cyber", "gpt-9-nova"])))  # no rule: first listed
+            self.assertTrue(discover.probe(self.adapters, mk(["glm-5.3"], "zai-coding-plan")))  # no pin for this provider
         self.assertEqual([a[a.index("-m") + 1] for a in seen],
-                         ["openai/gpt-5.6-luna#low", "openai/gpt-5.6-cyber#low", "zai-coding-plan/glm-5.3#low"])
+                         ["openai/gpt-5.6-luna#low", "openai/gpt-6-sol#low", "openai/gpt-5.6-cyber#low",
+                          "zai-coding-plan/glm-5.3#low"])
+
+    def test_probe_model_follows_the_rules_not_a_retired_pin(self):
+        """The pinned probe model was retired; the probe takes the newest model of the cheapest rule, with its
+        effort slug for a CLI that lists one per effort."""
+        seen = []
+        ok = mock.Mock(returncode=0, stdout="OK", stderr="")
+        mk = lambda pid, cli, models: Pool(
+            id=pid, cli=cli, status="usable", billing="subscription", overage=False, windows=[], note="", checked_at=NOW,
+            access=[{"cli": cli, "provider": None, "models": models}], models=models)
+        with mock.patch.object(discover, "run_cmd", side_effect=lambda argv, *a, **k: seen.append(argv) or ok):
+            self.assertTrue(discover.probe(self.adapters, mk("chatgpt", "codex", ["gpt-6.2-sol", "gpt-6-luna", "gpt-7-luna"])))
+            self.assertTrue(discover.probe(self.adapters, mk(
+                "google:gemini", "agy", ["gemini-4-neon-low", "gemini-4.2-flash-high", "gemini-4.2-flash-low"])))
+        self.assertEqual(seen[0][seen[0].index("-m") + 1], "gpt-7-luna")
+        self.assertEqual(seen[1][seen[1].index("--model") + 1], "gemini-4.2-flash-low")
 
     def test_probe_function_returns_bool(self):
         self.mode("ok")
@@ -657,6 +674,7 @@ class Misc(Base):
         caps = json.loads((ROOT / "capabilities.json").read_text())["models"]
         for m in caps:
             self.assertEqual(set(m), {"pattern", "pool", "cli", "tiers", "strengths"})
+            self.assertIn(m["cli"], ADAPTERS)
             self.assertTrue(set(m["tiers"]) <= {"T0", "T1", "T2"})
             self.assertTrue(set(m["strengths"]) <= {"code", "review", "research", "plan", "docs", "ui"})
         self.assertEqual({m["pool"] for m in caps if m["pattern"].startswith("claude-")},
@@ -665,7 +683,34 @@ class Misc(Base):
         cursor = [m for m in caps if m["pool"] == "cursor"]  # I7: cursor's `auto` is the cheap default, first
         self.assertEqual((cursor[0]["pattern"], cursor[0]["tiers"], cursor[0]["strengths"]),
                          ("auto", ["T0", "T1"], ["code", "research"]))
-        self.assertIn("composer-2.5*", [m["pattern"] for m in cursor[1:]])
+        self.assertIn("composer-*", [m["pattern"] for m in cursor[1:]])
+        self.assertEqual((cursor[-1]["pattern"], cursor[-1]["tiers"]), ("*", []))  # cursor lists every vendor's model
+
+    def test_capabilities_route_real_slugs(self):
+        """The shipped rules against model lists in the shapes the CLIs print (Dec 2026)."""
+        from lanelib import pick
+        caps = pick.load_caps()["models"]
+        own = lambda pid, m: (pick.owner(m, pick.pool_rules(caps, pid)) or {}).get("pattern")
+        tiers = lambda pid, m: (pick.owner(m, pick.pool_rules(caps, pid)) or {}).get("tiers")
+        self.assertEqual(tiers("chatgpt", "gpt-6.2-sol"), ["T1", "T2"])
+        self.assertEqual(tiers("chatgpt", "gpt-7-luna"), ["T0", "T1"])  # a new generation needs no edit
+        self.assertEqual(tiers("chatgpt", "gpt-5.5"), [])  # legacy: never routed, never reported
+        self.assertEqual(tiers("chatgpt", "gpt-5.3-codex"), [])
+        self.assertIsNone(own("chatgpt", "gpt-7-nova"))  # a new family is reported, not guessed
+        self.assertEqual(tiers("google:gemini", "gemini-4-flash-low"), ["T0"])  # not the broad gemini-* rule
+        self.assertEqual(tiers("google:gemini", "gemini-3.5-flash-lite"), ["T0"])
+        self.assertEqual(tiers("google:gemini", "gemini-4-neon-high"), ["T1", "T2"])
+        self.assertEqual(tiers("google:gemini", "gemini-4-live"), [])
+        self.assertEqual(tiers("google:claude-gpt", "claude-opus-5-5-high"), ["T2"])
+        self.assertEqual(tiers("cursor", "gemini-4-neon"), [])
+        self.assertEqual(tiers("kimi", "k3.1"), ["T1", "T2"])
+        self.assertEqual(tiers("kimi", "kimi-for-coding-highspeed"), ["T0"])
+        self.assertEqual(tiers("zai", "glm-5.4"), ["T1"])
+        self.assertEqual(tiers("xai", "grok-4.7"), ["T1"])
+        self.assertEqual(tiers("xai", "grok-4.3"), ["T0"])
+        for retired in ("grok-4.20-0309-reasoning", "grok-build-0.1", "grok-4-0709", "grok-4-1-fast-reasoning", "grok-3"):
+            self.assertEqual(tiers("xai", retired), [], retired)  # 4.20 would otherwise outrank 4.7
+        self.assertEqual(tiers("qwen", "qwen3-coder-plus"), ["T1"])
 
     def test_stubs_exist_for_all_eight_clis(self):
         for n in ("claude", "codex", "agy", "cursor-agent", "kimi", "pi", "opencode", "qwen"):

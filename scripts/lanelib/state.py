@@ -69,20 +69,39 @@ def reserve_lock():
     return _flock("reserve.lock")
 
 
-def write_inventory(inv: dict) -> None:
+def _write_json(name: str, obj) -> None:
+    """Atomic write of <cache>/<name>.json."""
     d = CACHE_DIR()
     d.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".inventory-")
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=f".{name}-")
     try:
         with os.fdopen(fd, "w") as f:
-            json.dump(inv, f)
-        compat.replace(tmp, d / "inventory.json")
+            json.dump(obj, f)
+        compat.replace(tmp, d / f"{name}.json")
     except BaseException:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
+
+
+def write_inventory(inv: dict) -> None:
+    _write_json("inventory", inv)
+
+
+def read_acked() -> set:
+    """Unmapped models the user was already asked about ("pool model" keys), so they are not raised again."""
+    try:
+        data = json.loads(compat.read_text(CACHE_DIR() / "unmapped_acked.json"))
+    except (OSError, ValueError):
+        return set()
+    return {x for x in data if isinstance(x, str)} if isinstance(data, list) else set()
+
+
+def add_acked(keys) -> None:
+    with _flock("unmapped.lock"):
+        _write_json("unmapped_acked", sorted(read_acked() | set(keys)))
 
 
 def _write_row(row: dict) -> None:

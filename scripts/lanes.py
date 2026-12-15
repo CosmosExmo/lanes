@@ -69,10 +69,40 @@ def fmt_pool(p, now):
     return "  ".join([p["id"], p["status"], p["billing"], *ws, "via " + via])
 
 
+def new_unmapped(inv, caps):
+    """Unmapped models the user has not been asked about yet."""
+    pools = {k: discover.Pool.from_dict(v) for k, v in inv["pools"].items()}
+    acked = state.read_acked()
+    return [u for u in pick.unmapped(pools, caps) if pick.ack_key(u) not in acked]
+
+
+def hint_unmapped(inv, caps):
+    """One stderr line for the agent (never part of the --json data) when a pool lists models no rule covers."""
+    items = new_unmapped(inv, caps)
+    if items:
+        print(state.redact(f"lanes: {len(items)} model(s) no capabilities rule covers, so they are not routed: "
+                           + ", ".join(u["model"] for u in items)
+                           + ". After the user's task, see SKILL.md \"Unmapped models\" (`lanes unmapped`)."),
+              file=sys.stderr)
+
+
 def cmd_discover(args):
     inv = discover.discover(runner.load_adapters(), state.load_config(), args.refresh, args.probe, time.time())
     now = time.time()
     emit(args, inv, [fmt_pool(p, now) for p in inv["pools"].values()])
+    hint_unmapped(inv, pick.load_caps())
+
+
+def cmd_unmapped(args):
+    caps = pick.load_caps()
+    items = new_unmapped(load_inv(), caps)
+    url = pick.issue_url(items, discover.VERSION) if items else None
+    if args.ack:
+        state.add_acked(pick.ack_key(u) for u in items)
+    emit(args, {"unmapped": items, "issue_url": url, "acked": bool(args.ack and items)},
+         [f"{u['model']}  pool={u['pool']}  via {u['cli']}" + (f"/{u['provider']}" if u.get("provider") else "")
+          for u in items] + ([f"report: {url}"] if url else ["no unmapped models"])
+         + (["marked as asked; they will not be raised again"] if args.ack and items else []))
 
 
 def stale_windows(inv, now):
@@ -85,7 +115,7 @@ def cmd_pick(args):
     if stale_windows(inv, time.time()):  # a cached window already reset: read the new one before ranking
         inv = discover.discover(runner.load_adapters(), state.load_config(), True, False, time.time())
     pools = {k: discover.Pool.from_dict(v) for k, v in inv["pools"].items()}
-    caps = json.loads((REPO / "capabilities.json").read_text())
+    caps = pick.load_caps()
     req = pick.Request(args.tier, args.kind, args.task or "", args.needs_shell, args.author_pool,
                        own_pool(args.from_pool), args.n)
     cands = pick.rank(pools, caps, runner.load_adapters(), state.load_config(), req,
@@ -94,6 +124,7 @@ def cmd_pick(args):
          [f"{c.pool}  {c.cli}  {(c.provider + '/') if c.provider else ''}{c.model}  {c.effort}  "
           f"fits={c.fits} urgency={c.urgency:.1f} brake={c.brake} approval={c.needs_approval}  {c.reason}"
           for c in cands])
+    hint_unmapped(inv, caps)
 
 
 def own_pool(from_pool, required=False):
@@ -231,6 +262,8 @@ def main(argv=None):
     s = add("discover", cmd_discover)
     s.add_argument("--refresh", action="store_true")
     s.add_argument("--probe", action="store_true")
+    s = add("unmapped", cmd_unmapped, help="models a pool lists that no capabilities rule covers, with a report link")
+    s.add_argument("--ack", action="store_true", help="mark the listed models as asked about")
     s = add("pick", cmd_pick)
     s.add_argument("--tier", required=True, choices=["T0", "T1", "T2"])
     s.add_argument("--kind", required=True, choices=["read", "write", "review"])
