@@ -76,6 +76,27 @@ class TestCli(CliCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(r.stdout.startswith("kimi "))
 
+    def test_unmapped_hint_report_and_ack(self):
+        noisy = {**POOL, "models": ["kimi-for-coding-highspeed", "kimi-z9"],
+                 "access": [{"cli": "kimi", "provider": None, "models": ["kimi-for-coding-highspeed", "kimi-z9"]}]}
+        state.write_inventory({"version": 1, "checked_at": NOW, "quota_at": NOW, "models_at": NOW,
+                               "pools": {"kimi": noisy}})
+        r = self.run_cli("pick", "--tier", "T0", "--kind", "read", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsInstance(json.loads(r.stdout), list)  # the hint never enters the JSON
+        self.assertIn("kimi-z9", r.stderr)
+        r = self.run_cli("unmapped", "--json")
+        d = json.loads(r.stdout)
+        self.assertEqual([u["model"] for u in d["unmapped"]], ["kimi-z9"])
+        self.assertIn("issues/new?template=unmapped-model.yml", d["issue_url"])
+        self.assertFalse(d["acked"])
+        r = self.run_cli("unmapped", "--ack")
+        self.assertIn("marked as asked", r.stdout)
+        r = self.run_cli("pick", "--tier", "T0", "--kind", "read")
+        self.assertNotIn("kimi-z9", r.stderr)  # asked once, never again
+        self.assertEqual(json.loads(self.run_cli("unmapped", "--json").stdout),
+                         {"unmapped": [], "issue_url": None, "acked": False})
+
     def test_selftest_flags_missing(self):
         r = self.run_cli("selftest", STUB_MODE="nohelp")
         self.assertEqual(r.returncode, 5, r.stdout + r.stderr)

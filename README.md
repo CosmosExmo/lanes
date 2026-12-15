@@ -125,6 +125,7 @@ Native Windows works (no WSL needed). What differs from macOS/Linux:
 | `lanes wait <id>...` | Block until the jobs finish |
 | `lanes mark <id> used\|reworked\|wasted` | Record the outcome |
 | `lanes ledger [--since 1d]` | Ledger totals |
+| `lanes unmapped [--ack]` | Models a pool lists that no `capabilities.json` rule covers (not routed), with a prefilled issue link; `--ack` stops raising them |
 | `lanes selftest [--live]` | Check installs and adapter flags; `--live` runs one cheap probe per verified CLI |
 | `lanes install [--bin-only] [--dry-run]` | Link the command and the skill |
 | `lanes update` | `git pull --ff-only` in the repo, then show what changed since your version |
@@ -178,4 +179,6 @@ python3 -m unittest discover -s tests -v          # Windows: needs `pip install 
 claude plugin eval . --ablation none --runs 3     # trigger-rate suite in evals/ (uses your Claude plan)
 ```
 
-`adapters.json` (per-CLI flags, run templates, provider routing) and `capabilities.json` (model strengths) are data: new CLI versions and models are edits there, not code. See `SKILL.md` for the agent-facing rules and `harnesses.md` for per-harness details.
+`adapters.json` (per-CLI flags, run templates, provider routing) and `capabilities.json` (model strengths) are data: new CLI versions and models are edits there, not code.
+
+`capabilities.json` rules name model families, not versions (`gpt-*-sol*`, `gemini-*-flash*`). Each listed model belongs to the first rule of its pool whose pattern matches it, and `pick` takes the newest model of the cheapest rule that serves the tier, so a new version of a known family is routed the day the CLI lists it. Keep rules ordered cheap to expensive and narrow before broad. A rule with `"tiers": []` claims models that must never be routed (legacy, gated or non-chat slugs, or version numbers that would sort wrong, such as `grok-4.20`). A model no rule claims is reported by `lanes unmapped`; users can file it with the `unmapped-model` issue template. See `SKILL.md` for the agent-facing rules and `harnesses.md` for per-harness details.

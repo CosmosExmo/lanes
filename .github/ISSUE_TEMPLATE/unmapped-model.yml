@@ -1,0 +1,26 @@
+name: Unmapped model
+description: lanes found a model that no capabilities rule covers, so it is never routed.
+title: "Unmapped model: "
+labels: ["unmapped-model"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `lanes unmapped` fills this in. It sends only model, pool and CLI names: no quota, paths or prompts.
+        The maintainers add a rule to `capabilities.json`; you get it with `lanes update`.
+  - type: textarea
+    id: models
+    attributes:
+      label: Models
+      description: One per line, as `lanes unmapped` printed them.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: lanes version
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Optional. What the model is for, if you know (cheap and fast, flagship, coding, ...).

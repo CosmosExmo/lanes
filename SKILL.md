@@ -93,6 +93,7 @@ lanes run --pool P --cli C [--provider V] --model M --effort E --mode write --wo
           --prompt-file brief.md --tier T1 --kind write --task code   # blocks until done, prints status + answer
 lanes wait <id> [<id> ...]           # collects --bg jobs: one blocking call for all of them; never poll in a loop
 lanes mark <id> used|reworked|wasted # outcome into the ledger; `lanes ledger` prints totals
+lanes unmapped [--ack]               # models no rule covers + report link (see Unmapped models)
 ```
 
 **Plan line.** Before any delegation, fill this in and show it. An empty slot
@@ -158,6 +159,15 @@ named in the job's `note`).
    context, no skills and no memory of this conversation.
 9. **Anthropic only through `claude`.** Claude models are reached with the `claude` CLI; Anthropic logins inside
    pi or opencode are never used.
+
+### Unmapped models
+
+When `lanes discover` or `lanes pick` prints `N model(s) no capabilities rule covers`, a CLI lists a model
+lanes does not know, so it is never routed. Nothing is broken and the user has nothing to fix: finish their task
+first. Then ask the user once, in one line, whether to report it to the lanes maintainers. Run
+`lanes unmapped --json` and, if they say yes, give them its `issue_url` (a prefilled GitHub issue with model,
+pool and CLI names only; they submit it). Either way, run `lanes unmapped --ack` so it is not raised again.
+Never file the issue yourself and never edit `capabilities.json` for them.
 
 Per-CLI invocation details, quota sources, billing traps and orchestrating from each harness: `harnesses.md`.
 

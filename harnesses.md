@@ -166,7 +166,7 @@ Per-CLI notes:
 - **pi**: `--model provider/id:effort`; its tool shell has no subagent tool and sees `PI_SUBAGENT_MAX_DEPTH=0`.
   Always pass the full `openai-codex/...` model, never a bare `openai/...`.
 - **opencode**: `-m provider/model#low` works; the first listed OpenAI model may be a restricted one, so the
-  probe pins `gpt-5.6-luna`. It resolves its project from `$PWD`, not the process cwd: `lanes` sets `PWD` to
+  probe takes the cheapest model the `capabilities.json` rules route (a luna model), not the first listed one. It resolves its project from `$PWD`, not the process cwd: `lanes` sets `PWD` to
   the worktree, otherwise a write job lands in the launching checkout. With the deny config its shell has no
   subagent tool.
 - **Nesting guard** per CLI: claude `--disallowedTools Agent`, pi `--no-extensions` + `PI_SUBAGENT_MAX_DEPTH=0`,

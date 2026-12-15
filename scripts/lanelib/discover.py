@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import compat, state
+from . import compat, pick, state
 from .quota import (Window, effective_used, parse_agy_usage, parse_claude_usage,
                     parse_codex_ratelimits, parse_cursor_usage)
 
@@ -30,7 +30,7 @@ PROBE_TTL = 86400
 MAX_PARALLEL = 4
 PROBE_PROMPT = "Reply with exactly: OK"
 CLAUDE_MODELS = ["haiku", "sonnet", "opus", "fable"]
-DEAD = ("not_installed", "adapter_broken", "not_logged_in")
+DEAD = pick.DEAD
 QWEN_CODING_HOSTS = ("coding.dashscope.aliyuncs.com", "coding-intl.dashscope.aliyuncs.com")
 AGY_POOLS = ("google:gemini", "google:claude-gpt")
 
@@ -573,8 +573,16 @@ def _probe(adapters, pool, cli=None):
     pm = a["probe_model"]
     if isinstance(pm, dict):  # per-provider pick for CLIs that route several providers
         pm = pm.get(acc["provider"])
-    # a stale or restricted pick must not decide the probe: fall back to the first listed model
-    model = pm if pm and (not acc["models"] or pm in acc["models"]) else (acc["models"] or [""])[0]
+    # the adapter's pin while the CLI still lists it (known to work on a plain plan); once it is retired, the
+    # cheapest model the rules route (a CLI may list a restricted model first); then the first listed model
+    if pm and (not acc["models"] or pm in acc["models"]):
+        model = pm
+    else:
+        try:
+            model = pick.cheapest_model(acc, pick.pool_rules(pick.load_caps()["models"], pool.id))
+        except (OSError, ValueError, KeyError):
+            model = None
+        model = model or (acc["models"] or [""])[0]
     if not model:
         return False, False
     with tempfile.TemporaryDirectory() as d:
