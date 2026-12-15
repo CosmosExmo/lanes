@@ -208,10 +208,16 @@ class FamilyRules(unittest.TestCase):
         self.assertEqual(max(["gemini-4-flash-preview-09-2026", "gemini-4-flash"], key=pick.version_key), "gemini-4-flash")
         self.assertEqual(max(["claude-opus-4-5-20251101", "claude-opus-5-5"], key=pick.version_key), "claude-opus-5-5")
         self.assertGreater(pick.version_key("gemini-4.2-flash-preview"), pick.version_key("gemini-4-flash"))
+        self.assertEqual(max(["gpt-6-sol-2026-03-01", "gpt-6.2-sol"], key=pick.version_key), "gpt-6.2-sol")
+        self.assertEqual(max(["gpt-5-2025-08-07", "gpt-5.2"], key=pick.version_key), "gpt-5.2")
 
     def test_effort_slug_beats_a_newer_model_at_another_effort(self):
         p = pool("google:gemini", [W(10, 72)], cli="agy", models=("gemini-4.2-flash-high", "gemini-4-flash-low"))
         self.assertEqual(frank([p], Request("T0", "read", "x"))[0].model, "gemini-4-flash-low")
+        plain = pool("cursor", [W(10, 72)], cli="cursor", models=("claude-sonnet-6", "claude-sonnet-5-5-high"))
+        caps = {"models": [{"pattern": "claude-sonnet-*", "pool": "cursor", "cli": "cursor", "tiers": ["T2"], "strengths": []}]}
+        got = pick.rank({"cursor": plain}, caps, ADAPTERS, CFG, Request("T2", "review", "x"), [], NOW)
+        self.assertEqual(got[0].model, "claude-sonnet-6")  # a newer plain slug is not passed over
 
     def test_newest_model_of_the_family_wins(self):
         p = pool(windows=[W(10, 72)], models=("gpt-5.6-sol", "gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna"))

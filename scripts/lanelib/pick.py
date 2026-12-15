@@ -37,14 +37,18 @@ def version_key(model):
     """Newer first when compared with max(): the version numbers in the slug, then a stable model over a
     prerelease of the same version, then the plain name over a longer variant (gpt-6.2-sol > gpt-6-sol >
     gpt-5.6-sol; claude-sonnet-5-5 > claude-sonnet-5; x-4-flash > x-4-flash-preview-09-2026). Numbers of four or
-    more digits are dates or snapshots, not versions; nothing after a prerelease word counts."""
+    more digits start a date or snapshot (gpt-5-2025-08-07, claude-opus-4-5-20251101): nothing from there on
+    counts, and nothing after a prerelease word does either."""
     b = base(model)
     nums, pre = [], False
     for tok in re.split(r"[-_]", b):
         if tok.lower() in PRERELEASE:
             pre = True
             break
-        nums += [int(n) for n in re.findall(r"\d+", tok) if len(n) <= 3]
+        found = re.findall(r"\d+", tok)
+        if any(len(n) >= 4 for n in found):
+            break
+        nums += [int(n) for n in found]
     return tuple(nums), not pre, -len(b)
 
 
@@ -61,11 +65,15 @@ def owner(model, rules):
 
 def choose(hits, models, effort, suffix_style):
     """Newest model among a rule's hits; with an effort-suffix CLI, that model's slug for this effort."""
-    if suffix_style:  # the newest model that has this effort's slug, before a newer one at another effort
-        with_eff = [m for m in hits if f"{base(m)}-{effort}" in models]
-        if with_eff:
-            return f"{base(max(with_eff, key=version_key))}-{effort}"
     b = base(max(hits, key=version_key))
+    if suffix_style:
+        if f"{b}-{effort}" in models:
+            return f"{b}-{effort}"
+        if any(m != b and base(m) == b for m in hits):
+            # the newest model comes in other efforts only: an older model at this effort, not a costlier effort
+            with_eff = [m for m in hits if f"{base(m)}-{effort}" in models]
+            if with_eff:
+                return f"{base(max(with_eff, key=version_key))}-{effort}"
     return b if b in models else next(m for m in hits if base(m) == b)
 
 
