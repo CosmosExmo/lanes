@@ -701,6 +701,17 @@ class Misc(Base):
         self.assertEqual(tiers("google:gemini", "gemini-3.5-flash-lite"), ["T0"])
         self.assertEqual(tiers("google:gemini", "gemini-4-neon-high"), ["T1", "T2"])
         self.assertEqual(tiers("google:gemini", "gemini-4-live"), [])
+        self.assertEqual(tiers("google:gemini", "gemini-4-hydrogen-low"), ["T0", "T1"])  # fast, cost-efficient
+        self.assertEqual(tiers("google:gemini", "gemini-4-carbon-high"), ["T2"])  # strongest, $4/$20: never T1
+        from lanelib.discover import Pool as P
+        g = P("google:gemini", "agy", "usable", "subscription", False, [], [], "", NOW,
+              [{"cli": "agy", "provider": None,
+                "models": ["gemini-4-carbon-high", "gemini-4-neon-high", "gemini-4-hydrogen-high"]}])
+        t2 = pick.rank({"google:gemini": g}, pick.load_caps(), ADAPTERS, {"orchestrator_reserve_pct": 3},
+                       pick.Request("T2", "review", "x"), [], NOW)
+        self.assertEqual(t2[0].model, "gemini-4-neon-high")  # cheaper frontier model before Carbon
+        self.assertEqual(tiers("zai", "glm-5.3-flash"), ["T0"])  # 3x the plan quota of glm-5.3
+        self.assertEqual(tiers("zai", "glm-5.3-flashx"), ["T0"])
         self.assertEqual(tiers("google:claude-gpt", "claude-opus-5-5-high"), ["T2"])
         self.assertEqual(tiers("cursor", "gemini-4-neon"), [])
         self.assertEqual(tiers("kimi", "k3.1"), ["T1", "T2"])
