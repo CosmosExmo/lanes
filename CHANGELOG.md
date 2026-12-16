@@ -2,8 +2,9 @@
 
 ## 2.3.1 — 2026-12-16
 
-- Gemini 4 Carbon (Google's strongest and costliest Gemini 4 model) is a T2-only lane, so a T1 job no longer lands on
-  it; Neon and Argon keep T1/T2, Hydrogen T0/T1, as Google positions them.
+- Gemini 4 Carbon (Google's strongest and costliest Gemini 4 model) is a T2-only lane and comes after Argon and
+  Neon, so neither a T1 job nor a routine T2 review lands on it while a cheaper Gemini 4 model is listed. Hydrogen
+  stays T0/T1, as Google positions it.
 - GLM: the guessed `glm-*-air*` rule is gone; `glm-*-flash*` (GLM-5.3-Flash, FlashX) stays the cheap T0 lane, as
   Z.ai documents it (about 3x the Coding Plan quota of GLM-5.3).
 
