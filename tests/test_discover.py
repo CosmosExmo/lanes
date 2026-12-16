@@ -701,6 +701,10 @@ class Misc(Base):
         self.assertEqual(tiers("google:gemini", "gemini-3.5-flash-lite"), ["T0"])
         self.assertEqual(tiers("google:gemini", "gemini-4-neon-high"), ["T1", "T2"])
         self.assertEqual(tiers("google:gemini", "gemini-4-live"), [])
+        self.assertEqual(tiers("google:gemini", "gemini-4-hydrogen-low"), ["T0", "T1"])  # fast, cost-efficient
+        self.assertEqual(tiers("google:gemini", "gemini-4-carbon-high"), ["T2"])  # strongest, $4/$20: never T1
+        self.assertEqual(tiers("zai", "glm-5.3-flash"), ["T0"])  # 3x the plan quota of glm-5.3
+        self.assertEqual(tiers("zai", "glm-5.3-flashx"), ["T0"])
         self.assertEqual(tiers("google:claude-gpt", "claude-opus-5-5-high"), ["T2"])
         self.assertEqual(tiers("cursor", "gemini-4-neon"), [])
         self.assertEqual(tiers("kimi", "k3.1"), ["T1", "T2"])

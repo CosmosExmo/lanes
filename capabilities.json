@@ -15,6 +15,7 @@
     {"pattern": "gemini-*-live*", "pool": "google:gemini", "cli": "agy", "tiers": [], "strengths": []},
     {"pattern": "gemini-*-flash*", "pool": "google:gemini", "cli": "agy", "tiers": ["T0"], "strengths": ["research", "docs"]},
     {"pattern": "gemini-*-hydrogen*", "pool": "google:gemini", "cli": "agy", "tiers": ["T0", "T1"], "strengths": ["research", "docs"]},
+    {"pattern": "gemini-*-carbon*", "pool": "google:gemini", "cli": "agy", "tiers": ["T2"], "strengths": ["plan", "review"]},
     {"pattern": "gemini-*", "pool": "google:gemini", "cli": "agy", "tiers": ["T1", "T2"], "strengths": ["research", "ui", "review"]},
 
     {"pattern": "gpt-oss-*", "pool": "google:claude-gpt", "cli": "agy", "tiers": ["T0"], "strengths": []},
@@ -31,7 +32,6 @@
     {"pattern": "kimi-for-coding*", "pool": "kimi", "cli": "kimi", "tiers": ["T1"], "strengths": ["code"]},
     {"pattern": "k[0-9]*", "pool": "kimi", "cli": "kimi", "tiers": ["T1", "T2"], "strengths": ["code", "review"]},
 
-    {"pattern": "glm-*-air*", "pool": "zai", "cli": "opencode", "tiers": ["T0"], "strengths": []},
     {"pattern": "glm-*-flash*", "pool": "zai", "cli": "opencode", "tiers": ["T0"], "strengths": []},
     {"pattern": "glm-*", "pool": "zai", "cli": "opencode", "tiers": ["T1"], "strengths": ["code"]},
 
