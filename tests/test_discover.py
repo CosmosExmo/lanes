@@ -701,6 +701,8 @@ class Misc(Base):
         self.assertEqual(tiers("google:gemini", "gemini-3.5-flash-lite"), ["T0"])
         self.assertEqual(tiers("google:gemini", "gemini-4-neon-high"), ["T1", "T2"])
         self.assertEqual(tiers("google:gemini", "gemini-4-live"), [])
+        for d in ("gemini-decision-2", "gemini-4-decision"):
+            self.assertEqual(tiers("google:gemini", d), [], d)  # scores yes/no, writes no text
         self.assertEqual(tiers("google:gemini", "gemini-4-hydrogen-low"), ["T0", "T1"])  # fast, cost-efficient
         self.assertEqual(tiers("google:gemini", "gemini-4-carbon-high"), ["T2"])  # strongest, $4/$20: never T1
         from lanelib.discover import Pool as P
@@ -715,6 +717,10 @@ class Misc(Base):
         self.assertEqual(tiers("google:claude-gpt", "claude-opus-5-5-high"), ["T2"])
         self.assertEqual(tiers("cursor", "gemini-4-neon"), [])
         self.assertEqual(tiers("kimi", "k3.1"), ["T1", "T2"])
+        for ctx in ("k3-256k", "k3-256k-thinking"):
+            self.assertEqual(tiers("kimi", ctx), [], ctx)  # 256 would outrank k3.1-pro as a version
+        self.assertEqual(tiers("kimi", "k3.1-2-think"), ["T1", "T2"])  # a "-2...k" slug is no context variant
+        self.assertEqual(tiers("kimi", "k3.1-pro-highspeed"), ["T1", "T2"])
         self.assertEqual(tiers("kimi", "kimi-for-coding-highspeed"), ["T0"])
         self.assertEqual(tiers("zai", "glm-5.4"), ["T1"])
         self.assertEqual(tiers("xai", "grok-4.7"), ["T1"])
