@@ -525,56 +525,84 @@ class AddDirTests(RunnerCase):
         argv, _ = runner.build_argv(ADAPTERS["codex"], CODEX, "read", pf, self.tmp / "o", 60, add_dirs=extra)
         self.assertEqual(self.pairs(argv), [])  # read-only sandbox: nothing is writable
 
-    def test_agy_gets_add_dir_in_every_mode(self):
+    def test_agy_gets_add_dir_in_read_mode_only(self):
         pf, extra = self.prompt(), [str(self.tmp / "notes")]
-        for mode in ("read", "write", "write_shell"):
+        argv, _ = runner.build_argv(ADAPTERS["agy"], AGY, "read", pf, self.tmp / "o", 60, add_dirs=extra)
+        self.assertEqual(self.pairs(argv), extra)
+        for mode in ("write", "write_shell"):  # agy makes an added dir an editable workspace extension
             argv, _ = runner.build_argv(ADAPTERS["agy"], AGY, mode, pf, self.tmp / "o", 60, add_dirs=extra)
-            self.assertEqual(self.pairs(argv), extra, mode)
+            self.assertEqual(self.pairs(argv), [], mode)
 
     def test_clis_without_the_flag_get_nothing(self):
         pf = self.prompt()
         argv, _ = runner.build_argv(ADAPTERS["kimi"], KIMI, "read", pf, self.tmp / "o", 60, add_dirs=["x"])
         self.assertNotIn("--add-dir", argv)
 
-    def test_worktree_job_gets_the_git_common_dir_and_user_dirs(self):
+    def test_codex_worktree_job_gets_only_the_dirs_asked_for(self):
         self.inv(P("chatgpt", "codex"))
         repo, target = self.repo(), self.tmp / "target"
         target.mkdir()
         jid = self.start(CODEX, mode="write", cwd=repo, worktree=True, add_dirs=[str(target)])
         dirs = self.pairs(self.argv(jid))
-        got = [Path(d).resolve() for d in dirs]
-        git = (repo / ".git").resolve()
-        self.assertIn(git / "objects", got)
-        self.assertIn(git / "refs", got)
-        self.assertTrue(any(g.parent == git / "worktrees" for g in got))  # the worktree's own gitdir
-        self.assertNotIn(git, got)  # codex keeps a writable root named .git read-only
-        self.assertEqual(got[-1], target.resolve())
+        self.assertEqual([Path(d) for d in dirs], [target.resolve()])  # no git metadata is ever granted
         self.assertEqual(self.meta(jid)["add_dirs"], dirs)
+        prompt = (runner._jobs() / jid / "prompt.txt").read_text()
+        self.assertIn(f"these directories: {target.resolve()}.", prompt)
+
+    def test_worktree_job_without_add_dir_has_no_flag_and_plain_preamble(self):
+        self.inv(P("chatgpt", "codex"))
+        jid = self.start(CODEX, mode="write", cwd=self.repo(), worktree=True)
+        self.assertEqual(self.pairs(self.argv(jid)), [])
+        self.assertEqual(self.meta(jid)["add_dirs"], [])
+        self.assertIn("Write only inside the current directory.", (runner._jobs() / jid / "prompt.txt").read_text())
+
+    def test_ignored_add_dir_is_not_recorded_or_announced(self):
+        self.inv(P("google:gemini", "agy"))
+        d = self.tmp / "d"
+        d.mkdir()
+        with mock.patch("sys.stderr", io.StringIO()) as err:
+            jid = self.start(AGY, mode="write", cwd=self.repo(), worktree=True, add_dirs=[str(d)])
+        self.assertIn("does not take --add-dir in write mode", err.getvalue())
+        self.assertEqual(self.meta(jid)["add_dirs"], [])
+        self.assertNotIn(str(d), (runner._jobs() / jid / "prompt.txt").read_text())
 
     def test_read_job_without_add_dir_has_no_flag(self):
         self.inv(P("chatgpt", "codex"))
         self.assertEqual(self.pairs(self.argv(self.start(CODEX))), [])
 
-    def test_missing_add_dir_is_refused(self):
+    def test_empty_or_missing_add_dir_is_refused(self):
+        for bad in ("", "   "):
+            self.assertIn("got an empty value", self.die(2, add_dirs=[bad]))
         self.assertIn("--add-dir is not a directory", self.die(2, add_dirs=[str(self.tmp / "nope")]))
 
-    def test_outside_paths_found_only_outside_roots(self):
-        text = r"read E:\notes\a.md and C:/Users/x/s.log, see /home/u/n.txt, https://h/p/q and E:\dev\wt\in.rs."
-        found = runner.outside_paths(text, [Path(r"E:\dev\wt")])
-        self.assertIn(r"E:\notes\a.md", found)
-        self.assertIn("C:/Users/x/s.log", found)
-        self.assertIn("/home/u/n.txt", found)
-        self.assertEqual([f for f in found if "h/p" in f or "wt" in f], [])
+    def test_relative_add_dir_is_relative_to_the_job_cwd(self):
+        self.inv(P("chatgpt", "codex"))
+        repo = self.repo()
+        (repo / "sub").mkdir()
+        jid = self.start(CODEX, mode="write", cwd=repo, worktree=True, add_dirs=["sub", "./sub"])
+        self.assertEqual([Path(d) for d in self.meta(jid)["add_dirs"]], [(repo / "sub").resolve()])  # once
+
+    def test_outside_paths_windows_style(self):
+        text = (r'read E:\notes\a.md and "C:\Users\Jane Doe\x y.md", C:/Users/x/s.log, https://h/p/q?f=/a/b, '
+                r'E:\dev\my wt\in.rs. and E:\dev\wt\..\sec\k.pem, \\srv\sh\f.txt, /plan, </div>, E:\notes\a.md.')
+        self.assertEqual(runner.outside_paths(text, [r"E:\dev\my wt"]),
+                         [r"C:\Users\Jane Doe\x y.md", r"E:\notes\a.md", "C:/Users/x/s.log",
+                          r"E:\dev\wt\..\sec\k.pem", r"\\srv\sh\f.txt"])
+
+    def test_outside_paths_posix_and_roots(self):
+        text = "see /home/u/n.txt, /tmp/w/../x/y.rs and /work/wt/in.rs and /work/wt/../o.rs"
+        self.assertEqual(runner.outside_paths(text, ["/work/wt", "/tmp/x"]), ["/home/u/n.txt", "/work/wt/../o.rs"])
+        self.assertEqual(runner.outside_paths("E:\\b\\f.md", [r"E:\a", r"E:\b"]), [])  # extra roots count
 
     def test_agy_warns_when_prompt_names_outside_paths(self):
-        pool = P("google:gemini", "agy")
-        self.inv(pool)
+        self.inv(P("google:gemini", "agy"))
         pf = self.tmp / "p.in"
         pf.write_text(r"read E:\notes\a.md")
-        with mock.patch("sys.stderr", io.StringIO()) as err:
-            runner.start_job(AGY, "read", pf, cwd=self.tmp, worktree=False, resume=None, bg=False,
-                             allow_spend=False, timeout_s=60, meta=META)
-        self.assertIn("agy reads only its working directory", err.getvalue())
+        for extra, warned in (([], True), ([str(self.tmp)], True)):
+            with mock.patch("sys.stderr", io.StringIO()) as err:
+                runner.start_job(AGY, "read", pf, cwd=self.tmp, worktree=False, resume=None, bg=False,
+                                 allow_spend=False, timeout_s=60, meta=META, add_dirs=extra)
+            self.assertEqual("agy reads only its working directory" in err.getvalue(), warned)
 
 
 class PreambleTests(RunnerCase):

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.1 — 2026-12-17
+
+- Reviews of 2.4.0 applied. Removed the automatic git-dir grants for codex write jobs: workers do not commit (the lead
+  commits from the diff), and writable git metadata let a worker change config that the parent's git later runs.
+- `--add-dir`: empty or whitespace values are refused, relative values resolve against the job's cwd, and only
+  directories actually passed to the CLI are recorded in `meta.json` and named in the preamble.
+- agy takes `--add-dir` in read mode only (in write modes it makes the dir editable); ignored there with a note.
+- The preamble's write sentence lists the effective writable roots instead of "a directory the task names".
+- The outside-path warning normalizes `..`, understands UNC and quoted paths with spaces, skips URLs and one-segment
+  tokens like `/plan`, counts the `--add-dir` dirs as inside, and is tested with explicit Windows/POSIX path rules.
+
 ## 2.4.0 — 2026-12-17
 
 - `lanes run --add-dir PATH` (repeatable): codex write lanes get the directory as writable (e.g. a `CARGO_TARGET_DIR` on

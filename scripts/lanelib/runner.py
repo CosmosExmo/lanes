@@ -8,7 +8,9 @@ the ledger and lanes' own printed diagnostics are redacted.
 import contextlib
 import hashlib
 import json
+import ntpath
 import os
+import posixpath
 import re
 import shutil
 import signal
@@ -23,9 +25,9 @@ from .quota import Window, effective_used
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = Path(__file__).resolve().parents[1]
-PREAMBLE = ("You are a worker started by `lanes`. Do not delegate, spawn agents or call other agent CLIs. "
-            "Write only inside the current directory, or a directory the task names for writing; you may read "
-            "any file or directory the task names, wherever it is. Finish with a short result summary.")
+_HEAD = "You are a worker started by `lanes`. Do not delegate, spawn agents or call other agent CLIs. "
+_TAIL = " You may read any file or directory the task names, wherever it is. Finish with a short result summary."
+PREAMBLE = _HEAD + "Write only inside the current directory." + _TAIL
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _EFFORT_SLUG = re.compile(r"-(?:%s)$" % "|".join(EFFORTS))
 NO_RG = " `rg` is not installed here; use Select-String, findstr or git grep."
@@ -40,9 +42,14 @@ def load_adapters():
     return json.loads((ROOT / "adapters.json").read_text())
 
 
-def preamble():
-    """PREAMBLE, plus a hint when ripgrep is missing (workers that call `rg` lose turns to the failure)."""
-    return PREAMBLE + ("" if shutil.which("rg") else NO_RG)
+def preamble(write_dirs=()):
+    """PREAMBLE, plus a hint when ripgrep is missing (workers that call `rg` lose turns to the failure).
+    The write sentence names the effective writable roots: the current directory and the --add-dir paths passed."""
+    text = PREAMBLE
+    if write_dirs:
+        text = (_HEAD + "Write only inside the current directory and these directories: " + "; ".join(write_dirs)
+                + "." + _TAIL)
+    return text + ("" if shutil.which("rg") else NO_RG)
 
 
 def _die(code, msg):
@@ -110,29 +117,45 @@ def add_dir_argv(adapter, mode, dirs):
     return [x for d in dirs for x in (spec["flag"], str(d))]
 
 
-def git_write_dirs(wt):
-    """The git dirs a worker needs to write for `git commit` inside a worktree: its own gitdir (the .git file points
-    into <repo>/.git/worktrees/<name>) plus the shared objects/, refs/ and logs/. Not the whole common dir: codex
-    keeps any writable root named `.git` read-only, so the parts are granted one by one. [] if git cannot say."""
-    def rev(flag):
-        r = discover.run_cmd(["git", "-C", str(wt), "rev-parse", "--path-format=absolute", flag], 30)
-        return Path(r.stdout.strip()) if not r.returncode and r.stdout.strip() else None
-    own, common = rev("--absolute-git-dir"), rev("--git-common-dir")
-    if own is None or common is None:
-        return []
-    return [str(p) for p in (own, common / "objects", common / "refs", common / "logs") if p.is_dir()]
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+_START = r"(?:[A-Za-z]:[\\/]|\\\\[^\s\\/\"'`]+\\[^\s\\/\"'`]|/[\w.-]+/)"  # drive, UNC, POSIX with 2+ segments
+_QUOTED = re.compile(r"([\"'`])(" + _START + r"[^\"'`\n]*)\1")
+_BARE = re.compile(r"(?<![\w:/.\\<>])" + _START + r"[^\s\"'`<>|,;()\[\]]*")
 
 
-_ABS_PATH = re.compile(r"(?<![\w:/.\\])(?:[A-Za-z]:[\\/]|/(?=\w))[^\s\"'`<>|,;()\[\]]+")
+def _norm(path):
+    """(is_windows_style, normalized) with `..` collapsed; Windows-style paths compare case-insensitively."""
+    if re.match(r"[A-Za-z]:|\\\\", path) or "\\" in path:
+        return True, ntpath.normpath(path).lower()
+    return False, posixpath.normpath(path)
+
+
+def _inside(path, roots):
+    win, p = _norm(path)
+    for r in roots:
+        rwin, rp = _norm(str(r))
+        sep = "\\" if win else "/"
+        if win == rwin and (p == rp or p.startswith(rp.rstrip(sep) + sep)):
+            return True
+    return False
 
 
 def outside_paths(text, roots):
-    """Absolute paths a prompt names that are not inside any of `roots` (to warn that a CLI will not read them)."""
+    """Absolute paths a prompt names (drive, UNC, POSIX with two or more segments; quoted paths may hold spaces;
+    URLs are skipped) that are not inside any of `roots`, to warn that a CLI will not read them."""
+    text = _URL.sub(" ", text)
+    for r in roots:  # a root with a space in it must not be cut at the space and flagged
+        text = re.sub(re.escape(str(r)) + r"(?![\\/]\.\.)", "<ROOT>", text, flags=re.I)
     found = []
-    for m in _ABS_PATH.findall(text):
-        p = Path(m.rstrip(".:"))
-        if not any(p == r or r in p.parents for r in roots) and m not in found:
-            found.append(m)
+
+    def add(raw):
+        p = raw.rstrip(".:")
+        if p not in found and not _inside(p, roots):
+            found.append(p)
+    for m in _QUOTED.finditer(text):
+        add(m.group(2))
+    for m in _BARE.finditer(_QUOTED.sub(" ", text)):
+        add(m.group(0))
     return found
 
 
@@ -473,11 +496,16 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
         cwd = Path(cwd).resolve()
         extra = []
         for d in add_dirs:
-            if not Path(d).is_dir():
+            if not str(d).strip():  # Path("") is the current directory: an empty $VAR must not grant the checkout
+                _die(2, "--add-dir needs a directory, got an empty value")
+            p = (cwd / str(d).strip()).resolve()  # relative values are relative to the job's cwd
+            if not p.is_dir():
                 _die(2, f"--add-dir is not a directory: {d}")
-            extra.append(str(Path(d).resolve()))
+            if str(p) not in extra:
+                extra.append(str(p))
         if extra and not (a.get("add_dir") and mode in a["add_dir"]["modes"]):
-            sys.stderr.write(f"lanes: {lane['cli']} has no add-dir flag for {mode} mode; --add-dir ignored\n")
+            sys.stderr.write(f"lanes: {lane['cli']} does not take --add-dir in {mode} mode; ignored\n")
+            extra = []  # only directories really passed to the CLI are recorded and announced
         use_wt = mode != "read" and bool(worktree or resume)
         if use_wt and not resume and discover.run_cmd(["git", "-C", str(cwd), "rev-parse", "--git-dir"], 30).returncode:
             _die(2, "write jobs need a git repo")
@@ -501,25 +529,23 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
                     made_wt = True
                 snap = _snapshot(wt)
             prompt = compat.read_prompt(prompt_file)
-            _put(jd / "prompt.txt", preamble() + "\n\n" + prompt)
-            if wt:
-                extra[:0] = [d for d in git_write_dirs(wt) if d not in extra]
-            if lane["cli"] == "agy" and not extra:
-                out = outside_paths(prompt, [(wt or cwd).resolve()])
+            writable = extra if mode != "read" else []
+            _put(jd / "prompt.txt", preamble(writable) + "\n\n" + prompt)
+            if lane["cli"] == "agy":
+                out = outside_paths(prompt, [str(wt or cwd), *extra])
                 if out:
                     sys.stderr.write(state.redact(f"lanes: agy reads only its working directory; the prompt names "
                                                   f"{out[0]} (pass --add-dir PATH to let it read there)\n"))
             for n in ("stdout.txt", "stderr.txt", "out.txt"):
                 _put(jd / n)
-            argv, stdin = build_argv(a, lane, mode, jd / "prompt.txt", jd / "out.txt", timeout_s, wt or cwd,
-                                  extra)
+            argv, stdin = build_argv(a, lane, mode, jd / "prompt.txt", jd / "out.txt", timeout_s, wt or cwd, extra)
             _put(jd / "argv.json", json.dumps({"argv": argv, "stdin": stdin}))
             _save_meta({"job": jid, "status": "running", "pool": lane["pool"], "cli": lane["cli"],
                         "provider": lane.get("provider"), "model": lane["model"], "effort": lane.get("effort") or "",
                         "mode": mode, "tier": meta.get("tier"), "kind": meta.get("kind"),
                         "task": state.redact(str(meta.get("task") or ""))[:120], "cwd": str(wt or cwd),
-                        "worktree": str(wt) if wt else None, "branch": branch, "snap": snap, "resume_of": resume, "add_dirs": extra,
-                        "started": time.time(), "timeout_s": timeout_s, "est_cost": est})
+                        "worktree": str(wt) if wt else None, "branch": branch, "snap": snap, "resume_of": resume,
+                        "add_dirs": extra, "started": time.time(), "timeout_s": timeout_s, "est_cost": est})
         except GitFailed as e:
             _rollback(jd, cwd, wt if made_wt else None, branch)
             _die(2, str(e))

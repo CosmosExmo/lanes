@@ -209,7 +209,7 @@ through the shell tool; write lanes need the working directory to be a git repo 
 
 ## Directory access (Windows-verified, codex 0.177, agy 1.5)
 
-- codex: `-s read-only` reads anywhere; `-s workspace-write` writes only the worktree plus `--add-dir DIR` (repeatable). lanes adds the worktree's gitdir plus the repo's objects, refs and logs (a writable root named `.git` stays read-only in codex) so `git commit` works, and any `lanes run --add-dir`.
-- agy: reads only its working directory unless `--add-dir DIR` (repeatable) is given; lanes passes `lanes run --add-dir` in every mode and warns when the prompt names absolute paths outside the cwd and no `--add-dir` is set.
-- agy rejects `--effort` for models without an effort suffix (`gemini-pro-orchestrator-argon`); lanes leaves the flag out for them.
-- `rg` may be missing on Windows; the preamble then points workers at Select-String, findstr and git grep.
+- codex: `-s read-only` reads anywhere; `-s workspace-write` writes only the worktree plus `--add-dir DIR` (repeatable, passed from `lanes run --add-dir`). codex write workers cannot commit; the lead commits. lanes grants no git metadata: a writable `.git` lets a worker change the config that the parent's `git status`/`git diff` then runs outside the sandbox, and the shared objects and refs touch every worktree. (codex also keeps a writable root named `.git` read-only.)
+- agy: reads only its working directory unless `--add-dir DIR` (repeatable) is given. In write modes agy makes such a dir an editable workspace extension, so lanes passes `--add-dir` in read mode only and ignores it (with a note) in write modes. `lanes run` warns when an agy prompt names absolute paths outside the cwd and the `--add-dir` dirs.
+- agy rejects `--effort` for `gemini-pro-orchestrator-argon` (listed in the adapter's `no_effort_models`) and for the value `default`; lanes leaves the flag out for those.
+- `rg` may be missing; the preamble then names the platform's alternatives.
