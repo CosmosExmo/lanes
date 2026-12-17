@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3.2 — 2026-12-17
+
+- Kimi: `k3-256k` (the 256K-context K3 variant, retiring 2026-12-18) is no longer routed. Its "256" read as a
+  newer version than K3.1, so a Kimi T2 job (or a T1 job, when `kimi-for-coding` is not listed) could land on it
+  instead of `k3.1-pro`.
+- Gemini Decision models (`gemini-decision-2`) are never routed: they return yes/no scores, not text, so the broad
+  Gemini rule must not hand them T1/T2 jobs.
+
 ## 2.3.1 — 2026-12-16
 
 - Gemini 4 Carbon (Google's strongest and costliest Gemini 4 model) is a T2-only lane and comes after Argon and
