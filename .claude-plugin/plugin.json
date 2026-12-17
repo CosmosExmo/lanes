@@ -1,6 +1,6 @@
 {
   "name": "lanes",
-  "version": "2.3.4",
+  "version": "2.4.0",
   "description": "Spread agent work across all your AI subscriptions: quota-aware routing, cross-provider review, token-efficient spawns.",
   "author": {
     "name": "CosmosExmo"

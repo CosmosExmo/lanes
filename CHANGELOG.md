@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.4.0 — 2026-12-17
+
+- `lanes run --add-dir PATH` (repeatable): codex write lanes get the directory as writable (e.g. a `CARGO_TARGET_DIR` on
+  another drive), agy lanes get it as a readable workspace dir. A codex write job in a worktree also gets the
+  repo's git dirs (its own gitdir, objects, refs, logs), so `git commit` works inside the worktree. `CARGO_TARGET_DIR` is never picked up on its own.
+- The preamble lets a worker write to a directory the task names (so an `--add-dir` target is not refused).
+- agy: when the prompt names absolute paths outside the working directory and no `--add-dir` is set, `lanes run`
+  warns that agy reads only its cwd.
+
 ## 2.3.4 — 2026-12-17
 
 - agy: `--effort` is left out for a model whose slug has no effort suffix (`gemini-pro-orchestrator-argon`: "--effort is

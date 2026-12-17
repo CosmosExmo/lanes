@@ -511,6 +511,72 @@ class ExecTests(RunnerCase):
         self.assertIn("do the thing", (d / "prompt.txt").read_text())
 
 
+class AddDirTests(RunnerCase):
+    def argv(self, jid):
+        return json.loads((runner._jobs() / jid / "argv.json").read_text())["argv"]
+
+    def pairs(self, argv):
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "--add-dir"]
+
+    def test_codex_write_gets_add_dir_but_read_does_not(self):
+        pf, extra = self.prompt(), [str(self.tmp / "tgt")]
+        argv, _ = runner.build_argv(ADAPTERS["codex"], CODEX, "write", pf, self.tmp / "o", 60, add_dirs=extra)
+        self.assertEqual(self.pairs(argv), extra)
+        argv, _ = runner.build_argv(ADAPTERS["codex"], CODEX, "read", pf, self.tmp / "o", 60, add_dirs=extra)
+        self.assertEqual(self.pairs(argv), [])  # read-only sandbox: nothing is writable
+
+    def test_agy_gets_add_dir_in_every_mode(self):
+        pf, extra = self.prompt(), [str(self.tmp / "notes")]
+        for mode in ("read", "write", "write_shell"):
+            argv, _ = runner.build_argv(ADAPTERS["agy"], AGY, mode, pf, self.tmp / "o", 60, add_dirs=extra)
+            self.assertEqual(self.pairs(argv), extra, mode)
+
+    def test_clis_without_the_flag_get_nothing(self):
+        pf = self.prompt()
+        argv, _ = runner.build_argv(ADAPTERS["kimi"], KIMI, "read", pf, self.tmp / "o", 60, add_dirs=["x"])
+        self.assertNotIn("--add-dir", argv)
+
+    def test_worktree_job_gets_the_git_common_dir_and_user_dirs(self):
+        self.inv(P("chatgpt", "codex"))
+        repo, target = self.repo(), self.tmp / "target"
+        target.mkdir()
+        jid = self.start(CODEX, mode="write", cwd=repo, worktree=True, add_dirs=[str(target)])
+        dirs = self.pairs(self.argv(jid))
+        got = [Path(d).resolve() for d in dirs]
+        git = (repo / ".git").resolve()
+        self.assertIn(git / "objects", got)
+        self.assertIn(git / "refs", got)
+        self.assertTrue(any(g.parent == git / "worktrees" for g in got))  # the worktree's own gitdir
+        self.assertNotIn(git, got)  # codex keeps a writable root named .git read-only
+        self.assertEqual(got[-1], target.resolve())
+        self.assertEqual(self.meta(jid)["add_dirs"], dirs)
+
+    def test_read_job_without_add_dir_has_no_flag(self):
+        self.inv(P("chatgpt", "codex"))
+        self.assertEqual(self.pairs(self.argv(self.start(CODEX))), [])
+
+    def test_missing_add_dir_is_refused(self):
+        self.assertIn("--add-dir is not a directory", self.die(2, add_dirs=[str(self.tmp / "nope")]))
+
+    def test_outside_paths_found_only_outside_roots(self):
+        text = r"read E:\notes\a.md and C:/Users/x/s.log, see /home/u/n.txt, https://h/p/q and E:\dev\wt\in.rs."
+        found = runner.outside_paths(text, [Path(r"E:\dev\wt")])
+        self.assertIn(r"E:\notes\a.md", found)
+        self.assertIn("C:/Users/x/s.log", found)
+        self.assertIn("/home/u/n.txt", found)
+        self.assertEqual([f for f in found if "h/p" in f or "wt" in f], [])
+
+    def test_agy_warns_when_prompt_names_outside_paths(self):
+        pool = P("google:gemini", "agy")
+        self.inv(pool)
+        pf = self.tmp / "p.in"
+        pf.write_text(r"read E:\notes\a.md")
+        with mock.patch("sys.stderr", io.StringIO()) as err:
+            runner.start_job(AGY, "read", pf, cwd=self.tmp, worktree=False, resume=None, bg=False,
+                             allow_spend=False, timeout_s=60, meta=META)
+        self.assertIn("agy reads only its working directory", err.getvalue())
+
+
 class PreambleTests(RunnerCase):
     def test_preamble_limits_writes_not_reads(self):
         self.assertNotIn("Work only inside", runner.PREAMBLE)
