@@ -6,6 +6,7 @@ Job output files (prompt/argv/stdout/stderr/out/meta) are raw local work product
 the ledger and lanes' own printed diagnostics are redacted.
 """
 import contextlib
+import fnmatch
 import hashlib
 import json
 import ntpath
@@ -28,8 +29,6 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 _HEAD = "You are a worker started by `lanes`. Do not delegate, spawn agents or call other agent CLIs. "
 _TAIL = " You may read any file or directory the task names, wherever it is. Finish with a short result summary."
 PREAMBLE = _HEAD + "Write only inside the current directory." + _TAIL
-EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-_EFFORT_SLUG = re.compile(r"-(?:%s)$" % "|".join(EFFORTS))
 NO_RG = " `rg` is not installed here; use Select-String, findstr or git grep."
 POLL = 2
 QUOTA_READERS = ("claude_usage", "codex_rpc", "agy_usage")
@@ -96,17 +95,23 @@ def child_env(adapter, mode):
     return {**discover.child_env(adapter, mode), "LANES_DEPTH": "1"}
 
 
-def _drop_unsupported_effort(adapter, lane, argv):
-    """agy rejects --effort for a model whose slug carries no effort suffix (gemini-*-argon: "--effort is not
-    supported for model") and for a value outside its list ("default"). Leave the flag and its value out then."""
+def _without_effort(adapter, lane, tpl):
+    """agy rejects --effort for the models the adapter lists in `no_effort_models` (fnmatch patterns, e.g.
+    gemini-*-argon: "--effort is not supported for model") and for the value "default". Take the flag and its
+    {effort} value out of the template (before substitution) then; every other model keeps its requested effort."""
     flag = adapter.get("effort_flag")
-    if not flag or flag not in argv:
-        return argv
-    effort, model = lane.get("effort") or "", lane["model"]
-    if effort in EFFORTS and (adapter.get("effort_style") != "model_suffix" or _EFFORT_SLUG.search(model)):
-        return argv
-    i = argv.index(flag)
-    return argv[:i] + argv[i + 2:]
+    effort = lane.get("effort") or ""
+    if not flag or not (effort in ("", "default") or any(fnmatch.fnmatchcase(lane["model"], p)
+                                                          for p in adapter.get("no_effort_models", []))):
+        return tpl
+    out, i = [], 0
+    while i < len(tpl):
+        if tpl[i] == flag and i + 1 < len(tpl) and "{effort}" in tpl[i + 1]:
+            i += 2
+            continue
+        out.append(tpl[i])
+        i += 1
+    return out
 
 
 def add_dir_argv(adapter, mode, dirs):
@@ -167,10 +172,10 @@ def build_argv(adapter, lane, mode, prompt_path, out_path, timeout_s, cwd="", ad
     if tpl is None:
         _die(2, f"{lane['cli']} has no {mode} mode")
     argv = discover.fill_template(
-        tpl, provider=lane.get("provider") or "", model=lane["model"], effort=lane.get("effort") or "",
+        _without_effort(adapter, lane, tpl), provider=lane.get("provider") or "", model=lane["model"], effort=lane.get("effort") or "",
         prompt=Path(prompt_path).read_text(), prompt_file=str(prompt_path), out=str(out_path),
         timeout=str(timeout_s), cwd=json.dumps(str(cwd))[1:-1])  # {cwd} sits inside a JSON string (agy --settings)
-    argv = _drop_unsupported_effort(adapter, lane, argv) + add_dir_argv(adapter, mode, add_dirs)
+    argv += add_dir_argv(adapter, mode, add_dirs)
     argv += adapter.get("nesting_guard", [])
     problem = compat.launcher_problem(argv, has_prompt="{prompt}" in json.dumps(tpl))
     if problem:

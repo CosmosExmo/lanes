@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.2 — 2026-12-17
+
+- agy effort drop is now narrow: `--effort` is left out only for models matching the adapter's `no_effort_models`
+  (`gemini-*-argon`) and for the value "default"; unsuffixed ids such as `claude-sonnet-5-5` keep a requested effort.
+  The flag is removed from the template before substitution, so a prompt or model that reads "--effort" cannot confuse it.
+
 ## 2.4.1 — 2026-12-17
 
 - Reviews of 2.4.0 applied. Removed the automatic git-dir grants for codex write jobs: workers do not commit (the lead

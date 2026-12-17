@@ -44,6 +44,7 @@
     "answer_field": "response",
     "effort_style": "model_suffix",
     "effort_flag": "--effort",
+    "no_effort_models": ["gemini-*-argon"],
     "add_dir": {"flag": "--add-dir", "modes": ["read"]},
     "run": {"read": ["agy", "-p", "{prompt}", "--model", "{model}", "--effort", "{effort}", "--mode", "plan", "--output-format", "json", "--settings", "{\"permissions\": {\"allow\": [\"read_file({cwd})\"], \"deny\": [\"command(*)\"]}}"], "write": ["agy", "-p", "{prompt}", "--model", "{model}", "--effort", "{effort}", "--mode", "accept-edits", "--output-format", "json", "--settings", "{\"permissions\": {\"deny\": [\"command(*)\"]}}"], "write_shell": ["agy", "-p", "{prompt}", "--model", "{model}", "--effort", "{effort}", "--mode", "accept-edits", "--output-format", "json"]},
     "stdin": "devnull",

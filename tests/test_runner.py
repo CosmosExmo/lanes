@@ -122,14 +122,24 @@ class EnvArgvTests(RunnerCase):
             cfg = json.loads(runner.child_env(ADAPTERS["opencode"], mode)["OPENCODE_CONFIG_CONTENT"])
             self.assertEqual(cfg["permission"]["subagent"], "deny")
 
-    def test_agy_effort_flag_only_for_models_that_take_it(self):
+    def test_agy_effort_dropped_only_for_listed_models_and_default(self):
         pf = self.prompt()
-        for model, effort, has in (("gemini-3.8-flash-low", "low", True), ("gemini-pro-orchestrator-argon", "high", False),
+        for model, effort, has in (("gemini-3.8-flash-low", "low", True), ("claude-sonnet-5-5", "high", True),
+                                   ("gemini-pro-orchestrator-argon", "high", False),
                                    ("gemini-3.8-flash-low", "default", False)):
             lane = {**AGY, "model": model, "effort": effort}
-            argv, _ = runner.build_argv(ADAPTERS["agy"], lane, "read", pf, self.tmp / "o", 60)
-            self.assertEqual("--effort" in argv, has, (model, effort))
-            self.assertIn(model, argv)
+            for mode in ("read", "write", "write_shell"):
+                argv, _ = runner.build_argv(ADAPTERS["agy"], lane, mode, pf, self.tmp / "o", 60)
+                self.assertEqual("--effort" in argv, has, (model, effort, mode))
+                self.assertEqual(effort in argv, has, (model, effort, mode))  # the value goes with the flag
+                self.assertEqual(argv[argv.index("--model") + 1], model)
+
+    def test_effort_drop_survives_a_prompt_that_looks_like_the_flag(self):
+        pf = self.prompt("--effort")
+        lane = {**AGY, "model": "gemini-pro-orchestrator-argon", "effort": "high"}
+        argv, _ = runner.build_argv(ADAPTERS["agy"], lane, "read", pf, self.tmp / "o", 60)
+        self.assertEqual(argv.count("--effort"), 1)  # only the prompt text itself
+        self.assertNotIn("high", argv)
 
     def test_claude_argv_is_guarded_and_reads_prompt_on_stdin(self):
         pf = self.prompt("PROMPT-BODY")
