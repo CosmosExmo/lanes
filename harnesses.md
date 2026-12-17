@@ -206,3 +206,10 @@ probes takes 30-60 s and Codex's tool call gives up after 30 s unless told to wa
 
 **Claude Code, agy, Cursor, pi, OpenCode, Kimi, Qwen as orchestrator:** no sandbox caveat found. Call `lanes`
 through the shell tool; write lanes need the working directory to be a git repo with a commit.
+
+## Directory access (Windows-verified, codex 0.177, agy 1.5)
+
+- codex: `-s read-only` reads anywhere; `-s workspace-write` writes only the worktree plus `--add-dir DIR` (repeatable, passed from `lanes run --add-dir`). codex write workers cannot commit; the lead commits. lanes grants no git metadata: a writable `.git` lets a worker change the config that the parent's `git status`/`git diff` then runs outside the sandbox, and the shared objects and refs touch every worktree. (codex also keeps a writable root named `.git` read-only.)
+- agy: reads only its working directory unless `--add-dir DIR` (repeatable) is given. In write modes agy makes such a dir an editable workspace extension, so lanes passes `--add-dir` in read mode only and ignores it (with a note) in write modes. `lanes run` warns when an agy prompt names absolute paths outside the cwd and the `--add-dir` dirs.
+- agy rejects `--effort` for `gemini-pro-orchestrator-argon` (listed in the adapter's `no_effort_models`) and for the value `default`; lanes leaves the flag out for those.
+- `rg` may be missing; the preamble then names the platform's alternatives.

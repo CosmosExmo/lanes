@@ -145,7 +145,8 @@ def cmd_run(args):
             "effort": args.effort}
     jid = runner.start_job(lane, args.mode, args.prompt_file, cwd=os.getcwd(), worktree=args.worktree,
                            resume=args.resume, bg=args.bg, allow_spend=args.allow_spend,
-                           timeout_s=args.timeout, meta={"tier": args.tier, "kind": args.kind, "task": args.task})
+                           timeout_s=args.timeout, meta={"tier": args.tier, "kind": args.kind, "task": args.task},
+                           add_dirs=args.add_dir)
     if args.bg:
         emit(args, {"job": jid, "status": "running"}, [jid])
         print(f"lanes: {jid} runs detached and nothing will notify you when it ends; "
@@ -283,6 +284,8 @@ def main(argv=None):
     s.add_argument("--bg", action="store_true")
     s.add_argument("--worktree", action="store_true")
     s.add_argument("--resume")
+    s.add_argument("--add-dir", action="append", default=[], metavar="PATH",
+                   help="also let the worker use this directory (repeatable); codex write: writable, agy: readable")
     s.add_argument("--allow-spend", action="store_true")
     s.add_argument("--allow-self", action="store_true")
     s.add_argument("--from", dest="from_pool", metavar="POOL|none",

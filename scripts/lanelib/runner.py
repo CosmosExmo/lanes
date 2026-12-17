@@ -8,7 +8,9 @@ the ledger and lanes' own printed diagnostics are redacted.
 import contextlib
 import hashlib
 import json
+import ntpath
 import os
+import posixpath
 import re
 import shutil
 import signal
@@ -23,8 +25,10 @@ from .quota import Window, effective_used
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = Path(__file__).resolve().parents[1]
-PREAMBLE = ("You are a worker started by `lanes`. Do not delegate, spawn agents or call other agent CLIs. "
-            "Work only inside the current directory. Finish with a short result summary.")
+_HEAD = "You are a worker started by `lanes`. Do not delegate, spawn agents or call other agent CLIs. "
+_TAIL = " You may read any file or directory the task names, wherever it is. Finish with a short result summary."
+PREAMBLE = _HEAD + "Write only inside the current directory." + _TAIL
+NO_RG = " `rg` is not installed here; use %s."
 POLL = 2
 QUOTA_READERS = ("claude_usage", "codex_rpc", "agy_usage")
 _JID = re.compile(r"^[\w-]+$")
@@ -34,6 +38,18 @@ _AUTH = re.compile(r"not logged in|unauthori[sz]ed|authentication (?:failed|requ
 
 def load_adapters():
     return json.loads((ROOT / "adapters.json").read_text())
+
+
+def preamble(write_dirs=()):
+    """PREAMBLE, plus a hint when ripgrep is missing (workers that call `rg` lose turns to the failure).
+    The write sentence names the effective writable roots: the current directory and the --add-dir paths passed."""
+    text = PREAMBLE
+    if write_dirs:
+        text = (_HEAD + "Write only inside the current directory and these directories: " + "; ".join(write_dirs)
+                + "." + _TAIL)
+    if compat.which("rg"):
+        return text
+    return text + NO_RG % ("Select-String, findstr or git grep" if compat.WINDOWS else "grep or git grep")
 
 
 def _die(code, msg):
@@ -80,7 +96,63 @@ def child_env(adapter, mode):
     return {**discover.child_env(adapter, mode), "LANES_DEPTH": "1"}
 
 
-def build_argv(adapter, lane, mode, prompt_path, out_path, timeout_s, cwd=""):
+def _drive_relative(path):
+    """Windows: "D:build" (drive, no root) and "\\foo" (root, no drive) mean different things per process state."""
+    drive, rest = ntpath.splitdrive(path)
+    return bool(drive and not rest.startswith(("\\", "/"))) or bool(not drive and path.startswith(("\\", "/")))
+
+
+def add_dir_argv(adapter, mode, dirs):
+    """The CLI's own "also allow this directory" flag, once per directory, or [] when it has none for this mode."""
+    spec = adapter.get("add_dir")
+    if not spec or mode not in spec["modes"]:
+        return []
+    return [x for d in dirs for x in (spec["flag"], str(d))]
+
+
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+_START = r"(?:[A-Za-z]:[\\/]|\\\\[^\s\\/\"'`]+\\[^\s\\/\"'`]|/[\w.-]+/)"  # drive, UNC, POSIX with 2+ segments
+_QUOTED = re.compile(r"([\"'`])(" + _START + r"[^\"'`\n]*)\1")
+_BARE = re.compile(r"(?<![\w:/.\\<>])" + _START + r"[^\s\"'`<>|,;()\[\]]*")
+
+
+def _norm(path):
+    """(is_windows_style, normalized) with `..` collapsed; Windows-style paths compare case-insensitively."""
+    if re.match(r"[A-Za-z]:|\\\\", path) or "\\" in path:
+        return True, ntpath.normpath(path).lower()
+    return False, posixpath.normpath(path)
+
+
+def _inside(path, roots):
+    win, p = _norm(path)
+    for r in roots:
+        rwin, rp = _norm(str(r))
+        sep = "\\" if win else "/"
+        if win == rwin and (p == rp or p.startswith(rp.rstrip(sep) + sep)):
+            return True
+    return False
+
+
+def outside_paths(text, roots):
+    """Absolute paths a prompt names (drive, UNC, POSIX with two or more segments; quoted paths may hold spaces;
+    URLs are skipped) that are not inside any of `roots`, to warn that a CLI will not read them."""
+    text = _URL.sub(" ", text)
+    for r in roots:  # a root with a space in it must not be cut at the space and flagged
+        text = re.sub(re.escape(str(r)) + r"(?![\\/]\.\.)", "<ROOT>", text, flags=re.I)
+    found = []
+
+    def add(raw):
+        p = raw.rstrip(".:")
+        if p not in found and not _inside(p, roots):
+            found.append(p)
+    for m in _QUOTED.finditer(text):
+        add(m.group(2))
+    for m in _BARE.finditer(_QUOTED.sub(" ", text)):
+        add(m.group(0))
+    return found
+
+
+def build_argv(adapter, lane, mode, prompt_path, out_path, timeout_s, cwd="", add_dirs=()):
     """-> (argv, stdin path). prompt_path holds PREAMBLE + the user's prompt. The adapter's
     nesting_guard is appended for every mode; stdin is the prompt file for `stdin: prompt`, else /dev/null."""
     run = adapter["run"]
@@ -88,9 +160,10 @@ def build_argv(adapter, lane, mode, prompt_path, out_path, timeout_s, cwd=""):
     if tpl is None:
         _die(2, f"{lane['cli']} has no {mode} mode")
     argv = discover.fill_template(
-        tpl, provider=lane.get("provider") or "", model=lane["model"], effort=lane.get("effort") or "",
+        discover.without_effort(adapter, lane["model"], lane.get("effort") or "", tpl), provider=lane.get("provider") or "", model=lane["model"], effort=lane.get("effort") or "",
         prompt=Path(prompt_path).read_text(), prompt_file=str(prompt_path), out=str(out_path),
         timeout=str(timeout_s), cwd=json.dumps(str(cwd))[1:-1])  # {cwd} sits inside a JSON string (agy --settings)
+    argv += add_dir_argv(adapter, mode, add_dirs)
     argv += adapter.get("nesting_guard", [])
     problem = compat.launcher_problem(argv, has_prompt="{prompt}" in json.dumps(tpl))
     if problem:
@@ -387,7 +460,7 @@ def refuse_nested():
         _die(3, "nested delegation refused: lanes run is not allowed inside a lanes worker")
 
 
-def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend, timeout_s, meta):
+def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend, timeout_s, meta, add_dirs=()):
     """Validate, prepare jobs/<id>/ (and a worktree for write jobs), then run it (inline, or detached
     when bg). Refusals exit with a code: 3 nested, 4 spend approval, 2 unavailable / no git repo."""
     refuse_nested()
@@ -414,6 +487,25 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
         if mode == "write_shell" and not (a.get("can_shell") or (lane["cli"] == "agy" and cfg.get("agy_allow_shell"))):
             _die(2, f"{lane['cli']} cannot run shell jobs")
         cwd = Path(cwd).resolve()
+        extra = []
+        for d in add_dirs:
+            if not str(d).strip():  # Path("") is the current directory: an empty $VAR must not grant the checkout
+                _die(2, "--add-dir needs a directory, got an empty value")
+            if compat.WINDOWS and _drive_relative(str(d)):
+                _die(2, f"--add-dir: give a fully qualified path, not {d!r} (it depends on a per-drive current directory)")
+            p = (cwd / str(d)).resolve()  # relative values are relative to the job's cwd
+            if not p.is_dir():
+                _die(2, f"--add-dir is not a directory: {d}")
+            for own, what in ((state.CACHE_DIR(), "the lanes cache"), (ROOT, "the lanes install")):
+                own = own.resolve()
+                if p == own or own in p.parents or p in own.parents:
+                    _die(2, f"--add-dir {p} equals, contains or lies inside {what} directory ({own}); "
+                            f"a worker must not write there")
+            if str(p) not in extra:
+                extra.append(str(p))
+        if extra and not (a.get("add_dir") and mode in a["add_dir"]["modes"]):
+            sys.stderr.write(f"lanes: {lane['cli']} does not take --add-dir in {mode} mode; ignored\n")
+            extra = []  # only directories really passed to the CLI are recorded and announced
         use_wt = mode != "read" and bool(worktree or resume)
         if use_wt and not resume and discover.run_cmd(["git", "-C", str(cwd), "rev-parse", "--git-dir"], 30).returncode:
             _die(2, "write jobs need a git repo")
@@ -436,17 +528,24 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
                         _die(2, "git worktree add failed (does the repo have a commit?)")
                     made_wt = True
                 snap = _snapshot(wt)
-            _put(jd / "prompt.txt", PREAMBLE + "\n\n" + compat.read_prompt(prompt_file))
+            prompt = compat.read_prompt(prompt_file)
+            writable = extra if mode != "read" else []
+            _put(jd / "prompt.txt", preamble(writable) + "\n\n" + prompt)
+            if lane["cli"] == "agy":
+                out = outside_paths(prompt, [str(wt or cwd), *extra])
+                if out:
+                    sys.stderr.write(state.redact(f"lanes: agy reads only its working directory; the prompt names "
+                                                  f"{out[0]} (pass --add-dir PATH to let it read there)\n"))
             for n in ("stdout.txt", "stderr.txt", "out.txt"):
                 _put(jd / n)
-            argv, stdin = build_argv(a, lane, mode, jd / "prompt.txt", jd / "out.txt", timeout_s, wt or cwd)
+            argv, stdin = build_argv(a, lane, mode, jd / "prompt.txt", jd / "out.txt", timeout_s, wt or cwd, extra)
             _put(jd / "argv.json", json.dumps({"argv": argv, "stdin": stdin}))
             _save_meta({"job": jid, "status": "running", "pool": lane["pool"], "cli": lane["cli"],
                         "provider": lane.get("provider"), "model": lane["model"], "effort": lane.get("effort") or "",
                         "mode": mode, "tier": meta.get("tier"), "kind": meta.get("kind"),
                         "task": state.redact(str(meta.get("task") or ""))[:120], "cwd": str(wt or cwd),
                         "worktree": str(wt) if wt else None, "branch": branch, "snap": snap, "resume_of": resume,
-                        "started": time.time(), "timeout_s": timeout_s, "est_cost": est})
+                        "add_dirs": extra, "started": time.time(), "timeout_s": timeout_s, "est_cost": est})
         except GitFailed as e:
             _rollback(jd, cwd, wt if made_wt else None, branch)
             _die(2, str(e))

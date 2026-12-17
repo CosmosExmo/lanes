@@ -121,7 +121,7 @@ Native Windows works (no WSL needed). What differs from macOS/Linux:
 |---|---|
 | `lanes discover [--refresh] [--probe] [--json]` | Find pools, billing and quota. `--probe` sends one prompt per pool (about eight model calls), so use it deliberately |
 | `lanes pick --tier T0\|T1\|T2 --kind read\|write\|review [--task T] [--needs-shell] [--author-pool P] [--from P] [--n N]` | Ranked lanes for a job |
-| `lanes run --pool --cli [--provider V] --model --effort --mode read\|write\|write_shell --prompt-file F [--from POOL\|none] [--worktree] [--bg] [--resume ID] [--allow-spend]` | Run one lane headless. `--provider` is for multi-provider CLIs (pi, opencode); `--from` names your own pool when it cannot be detected; writes need `--worktree` or `--resume` |
+| `lanes run --pool --cli [--provider V] --model --effort --mode read\|write\|write_shell --prompt-file F [--from POOL\|none] [--worktree] [--add-dir PATH]... [--bg] [--resume ID] [--allow-spend]` | Run one lane headless. `--provider` is for multi-provider CLIs (pi, opencode); `--from` names your own pool when it cannot be detected; writes need `--worktree` or `--resume` |
 | `lanes wait <id>...` | Block until the jobs finish |
 | `lanes mark <id> used\|reworked\|wasted` | Record the outcome |
 | `lanes ledger [--since 1d]` | Ledger totals |
@@ -137,6 +137,7 @@ Exit codes: 0 ok; 2 usage/environment error or wait timeout; 3 nested delegation
 - No silent spend. Overage-capable pools never cross the plan limit automatically: `run` re-reads the quota and refuses (exit 4) a job that would not fit. `api` or `unknown` billing is not run without `--allow-spend`, which you pass only after agreeing to the spend. A lane must be one that `discover` found for its pool, so billing always comes from the pool that runs.
 - API-key variables (OpenAI, Anthropic, Google, Cursor, Moonshot, xAI, DeepSeek, Z.ai, OpenRouter and similar) are stripped from every child's environment so a stray key cannot switch a run to paid billing.
 - No nested delegation. A child gets `LANES_DEPTH=1`, and `lanes run` refuses (exit 3) when it is set.
+- `--add-dir PATH` (repeatable; relative to the current directory) gives one more directory to the worker: writable for a codex write lane (e.g. a `CARGO_TARGET_DIR` on another drive), readable for an agy read lane (agy treats it as an editable workspace dir in write modes, so it is ignored there and lanes says so). Empty values are refused. lanes never reads `CARGO_TARGET_DIR` on its own, because that would widen a sandbox silently. Workers do not commit: the lead commits from the diff.
 - Writes happen in a git worktree on branch `lanes/<job>`, never in your checkout (`write` needs `--worktree`). A write is judged by its diff, never by exit code: `done` means files changed, `partial` means files changed but the run failed (worktree kept), `no_changes` is a failure.
 - Children read their prompt from a file and get no stdin (`/dev/null`), except `claude`, which reads the prompt file on stdin.
 - Private data stays out of the inventory and ledger: they hold pool ids, models, numbers and cache-relative worktree paths, not accounts, emails, tokens or prompts, and anything echoed is redacted. Prompts and answers are stored locally under `jobs/<id>/` (mode 0600) and never in the ledger.
