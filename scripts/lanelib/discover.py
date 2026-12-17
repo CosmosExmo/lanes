@@ -4,6 +4,7 @@ Every external command goes through run_cmd. Raw command output is never stored:
 only the fields they need, and notes are fixed strings. Any parser/reader failure means windows
 `[]` and status quota_unknown, never 0% used.
 """
+import fnmatch
 import json
 import os
 import queue
@@ -86,6 +87,23 @@ def fill_template(tpl, **kw):
     """Substitute {name} placeholders in an argv template, single pass (values are never rescanned)."""
     sub = lambda m: str(kw.get(m.group(1), m.group(0)))
     return [re.sub(r"\{(\w+)\}", sub, t) for t in tpl]
+
+
+def without_effort(adapter, model, effort, tpl):
+    """An argv template without the effort flag and its {effort} value, for a model that rejects --effort (the
+    adapter's `no_effort_models`, fnmatch patterns) and for the value "default" or none. Shared by runner and probe."""
+    flag = adapter.get("effort_flag")
+    if not flag or not (effort in ("", "default") or any(fnmatch.fnmatchcase(model, p)
+                                                         for p in adapter.get("no_effort_models", []))):
+        return tpl
+    out, i = [], 0
+    while i < len(tpl):
+        if tpl[i] == flag and i + 1 < len(tpl) and "{effort}" in tpl[i + 1]:
+            i += 2
+            continue
+        out.append(tpl[i])
+        i += 1
+    return out
 
 
 def child_env(a, mode=None):
@@ -588,7 +606,7 @@ def _probe(adapters, pool, cli=None):
     with tempfile.TemporaryDirectory() as d:
         pf, out = os.path.join(d, "prompt.txt"), os.path.join(d, "out.txt")
         Path(pf).write_text(PROBE_PROMPT)
-        argv = fill_template(a["run"]["read"], model=model, effort="low", prompt=PROBE_PROMPT,
+        argv = fill_template(without_effort(a, model, "low", a["run"]["read"]), model=model, effort="low", prompt=PROBE_PROMPT,
                              prompt_file=pf, out=out, provider=acc["provider"] or "", timeout="60", cwd=json.dumps(d)[1:-1])
         argv += a.get("nesting_guard", [])
         if compat.launcher_problem(argv, has_prompt="{prompt}" in json.dumps(a["run"]["read"])):

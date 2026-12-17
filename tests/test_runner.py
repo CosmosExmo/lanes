@@ -134,6 +134,14 @@ class EnvArgvTests(RunnerCase):
                 self.assertEqual(effort in argv, has, (model, effort, mode))  # the value goes with the flag
                 self.assertEqual(argv[argv.index("--model") + 1], model)
 
+    def test_probe_template_drops_effort_for_orchestrator_models(self):
+        tpl = ADAPTERS["agy"]["run"]["read"]
+        for model, kept in (("gemini-pro-orchestrator-argon", False), ("gemini-pro-orchestrator-neon", False),
+                            ("gemini-4-neon-low", True)):
+            argv = discover.fill_template(discover.without_effort(ADAPTERS["agy"], model, "low", tpl),
+                                          model=model, effort="low", prompt="p", cwd="c")
+            self.assertEqual("--effort" in argv, kept, model)
+
     def test_effort_drop_survives_a_prompt_that_looks_like_the_flag(self):
         pf = self.prompt("--effort")
         lane = {**AGY, "model": "gemini-pro-orchestrator-argon", "effort": "high"}
@@ -604,15 +612,33 @@ class AddDirTests(RunnerCase):
         self.assertEqual(runner.outside_paths(text, ["/work/wt", "/tmp/x"]), ["/home/u/n.txt", "/work/wt/../o.rs"])
         self.assertEqual(runner.outside_paths("E:\\b\\f.md", [r"E:\a", r"E:\b"]), [])  # extra roots count
 
-    def test_agy_warns_when_prompt_names_outside_paths(self):
+    def test_agy_warning_goes_away_when_the_dir_is_granted(self):
         self.inv(P("google:gemini", "agy"))
+        notes = Path(tempfile.mkdtemp())  # outside self.tmp (and so outside the cwd and the cache)
+        self.addCleanup(shutil.rmtree, notes, True)
+        (notes / "a.md").write_text("x")
         pf = self.tmp / "p.in"
-        pf.write_text(r"read E:\notes\a.md")
-        for extra, warned in (([], True), ([str(self.tmp)], True)):
+        pf.write_text(f'read "{notes / "a.md"}"')
+        for extra, warned in (([], True), ([str(notes)], False)):
             with mock.patch("sys.stderr", io.StringIO()) as err:
                 runner.start_job(AGY, "read", pf, cwd=self.tmp, worktree=False, resume=None, bg=False,
                                  allow_spend=False, timeout_s=60, meta=META, add_dirs=extra)
             self.assertEqual("agy reads only its working directory" in err.getvalue(), warned)
+
+    def test_add_dir_of_the_lanes_cache_or_install_is_refused(self):
+        self.inv(P("chatgpt", "codex"))
+        cache = state.CACHE_DIR()
+        (cache / "worktrees").mkdir(parents=True, exist_ok=True)
+        for bad in (cache, cache / "worktrees", cache.parent, runner.ROOT, runner.ROOT / "scripts", runner.ROOT.parent):
+            msg = self.die(2, lane=CODEX, add_dirs=[str(bad)])
+            self.assertIn("lanes cache" if bad in (cache, cache / "worktrees", cache.parent) else "lanes install", msg)
+
+    def test_drive_relative_add_dir_is_refused_on_windows(self):
+        with mock.patch.object(runner.compat, "WINDOWS", True):
+            for bad in ("D:build", "\\foo", "/foo"):
+                self.assertIn("fully qualified path", self.die(2, add_dirs=[bad]))
+            for ok in ("D:\\build", "D:/build", "\\\\srv\\share\\x"):
+                self.assertIn("not a directory", self.die(2, add_dirs=[ok]))  # passes the form check
 
 
 class PreambleTests(RunnerCase):

@@ -6,7 +6,6 @@ Job output files (prompt/argv/stdout/stderr/out/meta) are raw local work product
 the ledger and lanes' own printed diagnostics are redacted.
 """
 import contextlib
-import fnmatch
 import hashlib
 import json
 import ntpath
@@ -97,23 +96,10 @@ def child_env(adapter, mode):
     return {**discover.child_env(adapter, mode), "LANES_DEPTH": "1"}
 
 
-def _without_effort(adapter, lane, tpl):
-    """agy rejects --effort for the models the adapter lists in `no_effort_models` (fnmatch patterns, e.g.
-    gemini-*-argon: "--effort is not supported for model") and for the value "default". Take the flag and its
-    {effort} value out of the template (before substitution) then; every other model keeps its requested effort."""
-    flag = adapter.get("effort_flag")
-    effort = lane.get("effort") or ""
-    if not flag or not (effort in ("", "default") or any(fnmatch.fnmatchcase(lane["model"], p)
-                                                          for p in adapter.get("no_effort_models", []))):
-        return tpl
-    out, i = [], 0
-    while i < len(tpl):
-        if tpl[i] == flag and i + 1 < len(tpl) and "{effort}" in tpl[i + 1]:
-            i += 2
-            continue
-        out.append(tpl[i])
-        i += 1
-    return out
+def _drive_relative(path):
+    """Windows: "D:build" (drive, no root) and "\\foo" (root, no drive) mean different things per process state."""
+    drive, rest = ntpath.splitdrive(path)
+    return bool(drive and not rest.startswith(("\\", "/"))) or bool(not drive and path.startswith(("\\", "/")))
 
 
 def add_dir_argv(adapter, mode, dirs):
@@ -174,7 +160,7 @@ def build_argv(adapter, lane, mode, prompt_path, out_path, timeout_s, cwd="", ad
     if tpl is None:
         _die(2, f"{lane['cli']} has no {mode} mode")
     argv = discover.fill_template(
-        _without_effort(adapter, lane, tpl), provider=lane.get("provider") or "", model=lane["model"], effort=lane.get("effort") or "",
+        discover.without_effort(adapter, lane["model"], lane.get("effort") or "", tpl), provider=lane.get("provider") or "", model=lane["model"], effort=lane.get("effort") or "",
         prompt=Path(prompt_path).read_text(), prompt_file=str(prompt_path), out=str(out_path),
         timeout=str(timeout_s), cwd=json.dumps(str(cwd))[1:-1])  # {cwd} sits inside a JSON string (agy --settings)
     argv += add_dir_argv(adapter, mode, add_dirs)
@@ -505,9 +491,16 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
         for d in add_dirs:
             if not str(d).strip():  # Path("") is the current directory: an empty $VAR must not grant the checkout
                 _die(2, "--add-dir needs a directory, got an empty value")
-            p = (cwd / str(d).strip()).resolve()  # relative values are relative to the job's cwd
+            if compat.WINDOWS and _drive_relative(str(d)):
+                _die(2, f"--add-dir: give a fully qualified path, not {d!r} (it depends on a per-drive current directory)")
+            p = (cwd / str(d)).resolve()  # relative values are relative to the job's cwd
             if not p.is_dir():
                 _die(2, f"--add-dir is not a directory: {d}")
+            for own, what in ((state.CACHE_DIR(), "the lanes cache"), (ROOT, "the lanes install")):
+                own = own.resolve()
+                if p == own or own in p.parents or p in own.parents:
+                    _die(2, f"--add-dir {p} equals, contains or lies inside {what} directory ({own}); "
+                            f"a worker must not write there")
             if str(p) not in extra:
                 extra.append(str(p))
         if extra and not (a.get("add_dir") and mode in a["add_dir"]["modes"]):

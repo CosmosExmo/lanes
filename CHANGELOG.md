@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.4 — 2026-12-17
+
+- `--add-dir` refuses a directory that equals, contains or lies inside the lanes cache or the lanes install dir, and (on
+  Windows) drive-relative values such as `D:build` or `\\foo` ("give a fully qualified path"). The supplied path is kept as is;
+  `strip()` only detects blank input.
+- agy effort: `no_effort_models` now lists the orchestrator ids (`gemini-pro-orchestrator*`) instead of `*-argon`; the
+  discovery probe uses the same helper (`discover.without_effort`), so probing such a model drops `--effort` too.
+
 ## 2.4.3 — 2026-12-17
 
 - The missing-`rg` hint names the platform's tools (Select-String/findstr on Windows, grep on POSIX) and uses
