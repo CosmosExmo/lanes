@@ -29,7 +29,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 _HEAD = "You are a worker started by `lanes`. Do not delegate, spawn agents or call other agent CLIs. "
 _TAIL = " You may read any file or directory the task names, wherever it is. Finish with a short result summary."
 PREAMBLE = _HEAD + "Write only inside the current directory." + _TAIL
-NO_RG = " `rg` is not installed here; use Select-String, findstr or git grep."
+NO_RG = " `rg` is not installed here; use %s."
 POLL = 2
 QUOTA_READERS = ("claude_usage", "codex_rpc", "agy_usage")
 _JID = re.compile(r"^[\w-]+$")
@@ -48,7 +48,9 @@ def preamble(write_dirs=()):
     if write_dirs:
         text = (_HEAD + "Write only inside the current directory and these directories: " + "; ".join(write_dirs)
                 + "." + _TAIL)
-    return text + ("" if shutil.which("rg") else NO_RG)
+    if compat.which("rg"):
+        return text
+    return text + NO_RG % ("Select-String, findstr or git grep" if compat.WINDOWS else "grep or git grep")
 
 
 def _die(code, msg):

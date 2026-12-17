@@ -621,17 +621,21 @@ class PreambleTests(RunnerCase):
         self.assertIn("Write only inside the current directory", runner.PREAMBLE)
         self.assertIn("read any file or directory the task names", runner.PREAMBLE)
 
-    def test_rg_hint_only_when_rg_is_missing(self):
-        with mock.patch.object(runner.shutil, "which", return_value=None):
-            self.assertIn("rg` is not installed", runner.preamble())
+    def test_rg_hint_only_when_rg_is_missing_and_names_the_platforms_tools(self):
+        with mock.patch.object(runner.compat, "which", return_value=None):
+            with mock.patch.object(runner.compat, "WINDOWS", True):
+                self.assertIn("use Select-String, findstr or git grep", runner.preamble())
+            with mock.patch.object(runner.compat, "WINDOWS", False):
+                self.assertIn("use grep or git grep", runner.preamble())
+                self.assertNotIn("Select-String", runner.preamble())
             self.assertTrue(runner.preamble().startswith(runner.PREAMBLE))
-        with mock.patch.object(runner.shutil, "which", return_value="/usr/bin/rg"):
+        with mock.patch.object(runner.compat, "which", return_value="/usr/bin/rg"):
             self.assertEqual(runner.preamble(), runner.PREAMBLE)
 
     def test_job_prompt_carries_the_hint(self):
-        with mock.patch.object(runner.shutil, "which", return_value=None):
+        with mock.patch.object(runner.compat, "which", return_value=None):
             jid = self.start()
-        self.assertIn("use Select-String", (state.CACHE_DIR() / "jobs" / jid / "prompt.txt").read_text())
+        self.assertIn("`rg` is not installed", (state.CACHE_DIR() / "jobs" / jid / "prompt.txt").read_text())
 
 
 class InventoryLockTests(RunnerCase):

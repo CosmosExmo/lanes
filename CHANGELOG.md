@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.3 — 2026-12-17
+
+- The missing-`rg` hint names the platform's tools (Select-String/findstr on Windows, grep on POSIX) and uses
+  `compat.which`, so an extensionless shim does not count as `rg`.
+
 ## 2.4.2 — 2026-12-17
 
 - agy effort drop is now narrow: `--effort` is left out only for models matching the adapter's `no_effort_models`
