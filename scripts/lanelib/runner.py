@@ -26,6 +26,8 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 PREAMBLE = ("You are a worker started by `lanes`. Do not delegate, spawn agents or call other agent CLIs. "
             "Write only inside the current directory; you may read any file or directory the task names, "
             "wherever it is. Finish with a short result summary.")
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_EFFORT_SLUG = re.compile(r"-(?:%s)$" % "|".join(EFFORTS))
 NO_RG = " `rg` is not installed here; use Select-String, findstr or git grep."
 POLL = 2
 QUOTA_READERS = ("claude_usage", "codex_rpc", "agy_usage")
@@ -87,6 +89,19 @@ def child_env(adapter, mode):
     return {**discover.child_env(adapter, mode), "LANES_DEPTH": "1"}
 
 
+def _drop_unsupported_effort(adapter, lane, argv):
+    """agy rejects --effort for a model whose slug carries no effort suffix (gemini-*-argon: "--effort is not
+    supported for model") and for a value outside its list ("default"). Leave the flag and its value out then."""
+    flag = adapter.get("effort_flag")
+    if not flag or flag not in argv:
+        return argv
+    effort, model = lane.get("effort") or "", lane["model"]
+    if effort in EFFORTS and (adapter.get("effort_style") != "model_suffix" or _EFFORT_SLUG.search(model)):
+        return argv
+    i = argv.index(flag)
+    return argv[:i] + argv[i + 2:]
+
+
 def build_argv(adapter, lane, mode, prompt_path, out_path, timeout_s, cwd=""):
     """-> (argv, stdin path). prompt_path holds PREAMBLE + the user's prompt. The adapter's
     nesting_guard is appended for every mode; stdin is the prompt file for `stdin: prompt`, else /dev/null."""
@@ -98,6 +113,7 @@ def build_argv(adapter, lane, mode, prompt_path, out_path, timeout_s, cwd=""):
         tpl, provider=lane.get("provider") or "", model=lane["model"], effort=lane.get("effort") or "",
         prompt=Path(prompt_path).read_text(), prompt_file=str(prompt_path), out=str(out_path),
         timeout=str(timeout_s), cwd=json.dumps(str(cwd))[1:-1])  # {cwd} sits inside a JSON string (agy --settings)
+    argv = _drop_unsupported_effort(adapter, lane, argv)
     argv += adapter.get("nesting_guard", [])
     problem = compat.launcher_problem(argv, has_prompt="{prompt}" in json.dumps(tpl))
     if problem:

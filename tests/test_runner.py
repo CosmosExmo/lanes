@@ -122,6 +122,15 @@ class EnvArgvTests(RunnerCase):
             cfg = json.loads(runner.child_env(ADAPTERS["opencode"], mode)["OPENCODE_CONFIG_CONTENT"])
             self.assertEqual(cfg["permission"]["subagent"], "deny")
 
+    def test_agy_effort_flag_only_for_models_that_take_it(self):
+        pf = self.prompt()
+        for model, effort, has in (("gemini-3.8-flash-low", "low", True), ("gemini-pro-orchestrator-argon", "high", False),
+                                   ("gemini-3.8-flash-low", "default", False)):
+            lane = {**AGY, "model": model, "effort": effort}
+            argv, _ = runner.build_argv(ADAPTERS["agy"], lane, "read", pf, self.tmp / "o", 60)
+            self.assertEqual("--effort" in argv, has, (model, effort))
+            self.assertIn(model, argv)
+
     def test_claude_argv_is_guarded_and_reads_prompt_on_stdin(self):
         pf = self.prompt("PROMPT-BODY")
         lane = {"pool": "anthropic", "cli": "claude", "provider": None, "model": "sonnet", "effort": "low"}

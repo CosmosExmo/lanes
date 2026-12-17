@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.4 — 2026-12-17
+
+- agy: `--effort` is left out for a model whose slug has no effort suffix (`gemini-pro-orchestrator-argon`: "--effort is
+  not supported for model") and for an effort value agy does not list ("default"). Both used to fail the job at once.
+
 ## 2.3.3 — 2026-12-17
 
 - Workers may read any path the task names. The preamble said "Work only inside the current directory", which codex
