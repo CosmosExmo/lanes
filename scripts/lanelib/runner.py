@@ -24,7 +24,9 @@ from .quota import Window, effective_used
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = Path(__file__).resolve().parents[1]
 PREAMBLE = ("You are a worker started by `lanes`. Do not delegate, spawn agents or call other agent CLIs. "
-            "Work only inside the current directory. Finish with a short result summary.")
+            "Write only inside the current directory; you may read any file or directory the task names, "
+            "wherever it is. Finish with a short result summary.")
+NO_RG = " `rg` is not installed here; use Select-String, findstr or git grep."
 POLL = 2
 QUOTA_READERS = ("claude_usage", "codex_rpc", "agy_usage")
 _JID = re.compile(r"^[\w-]+$")
@@ -34,6 +36,11 @@ _AUTH = re.compile(r"not logged in|unauthori[sz]ed|authentication (?:failed|requ
 
 def load_adapters():
     return json.loads((ROOT / "adapters.json").read_text())
+
+
+def preamble():
+    """PREAMBLE, plus a hint when ripgrep is missing (workers that call `rg` lose turns to the failure)."""
+    return PREAMBLE + ("" if shutil.which("rg") else NO_RG)
 
 
 def _die(code, msg):
@@ -436,7 +443,7 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
                         _die(2, "git worktree add failed (does the repo have a commit?)")
                     made_wt = True
                 snap = _snapshot(wt)
-            _put(jd / "prompt.txt", PREAMBLE + "\n\n" + compat.read_prompt(prompt_file))
+            _put(jd / "prompt.txt", preamble() + "\n\n" + compat.read_prompt(prompt_file))
             for n in ("stdout.txt", "stderr.txt", "out.txt"):
                 _put(jd / n)
             argv, stdin = build_argv(a, lane, mode, jd / "prompt.txt", jd / "out.txt", timeout_s, wt or cwd)

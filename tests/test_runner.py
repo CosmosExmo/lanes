@@ -502,6 +502,25 @@ class ExecTests(RunnerCase):
         self.assertIn("do the thing", (d / "prompt.txt").read_text())
 
 
+class PreambleTests(RunnerCase):
+    def test_preamble_limits_writes_not_reads(self):
+        self.assertNotIn("Work only inside", runner.PREAMBLE)
+        self.assertIn("Write only inside the current directory", runner.PREAMBLE)
+        self.assertIn("read any file or directory the task names", runner.PREAMBLE)
+
+    def test_rg_hint_only_when_rg_is_missing(self):
+        with mock.patch.object(runner.shutil, "which", return_value=None):
+            self.assertIn("rg` is not installed", runner.preamble())
+            self.assertTrue(runner.preamble().startswith(runner.PREAMBLE))
+        with mock.patch.object(runner.shutil, "which", return_value="/usr/bin/rg"):
+            self.assertEqual(runner.preamble(), runner.PREAMBLE)
+
+    def test_job_prompt_carries_the_hint(self):
+        with mock.patch.object(runner.shutil, "which", return_value=None):
+            jid = self.start()
+        self.assertIn("use Select-String", (state.CACHE_DIR() / "jobs" / jid / "prompt.txt").read_text())
+
+
 class InventoryLockTests(RunnerCase):
     def test_concurrent_exhaustion_marks_both_survive(self):
         """I5: _mark_exhausted is a locked read-modify-write; a slow write must not eat another mark."""

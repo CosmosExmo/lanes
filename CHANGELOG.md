@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.3 — 2026-12-17
+
+- Workers may read any path the task names. The preamble said "Work only inside the current directory", which codex
+  read as a ban on reading files outside it (notes, logs); it now limits writes only.
+- When `rg` is not on PATH the preamble tells the worker to use Select-String, findstr or git grep, so it stops
+  losing turns to "command not found".
+
 ## 2.3.2 — 2026-12-17
 
 - Kimi: `k3-256k` (the 256K-context K3 variant, retiring 2026-12-18) is no longer routed. Its "256" read as a
