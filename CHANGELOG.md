@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.3 — 2026-12-19
+
+- Gemini Helium (`gemini-helium`, released 2026-12-18) is a T0/T1 lane ahead of Hydrogen: Google positions it for
+  speed and high-volume work, with stronger results at lower latency and cost than Hydrogen. Before, the broad
+  Gemini rule treated it as a T1/T2 model, so cheap T0 jobs never used it and a T2 review could land on it.
+
 ## 2.3.2 — 2026-12-17
 
 - Kimi: `k3-256k` (the 256K-context K3 variant, retiring 2026-12-18) is no longer routed. Its "256" read as a
