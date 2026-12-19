@@ -15,6 +15,7 @@
     {"pattern": "gemini-*-live*", "pool": "google:gemini", "cli": "agy", "tiers": [], "strengths": []},
     {"pattern": "gemini-*decision*", "pool": "google:gemini", "cli": "agy", "tiers": [], "strengths": []},
     {"pattern": "gemini-*-flash*", "pool": "google:gemini", "cli": "agy", "tiers": ["T0"], "strengths": ["research", "docs"]},
+    {"pattern": "gemini-*helium*", "pool": "google:gemini", "cli": "agy", "tiers": ["T0", "T1"], "strengths": ["research", "docs"]},
     {"pattern": "gemini-*-hydrogen*", "pool": "google:gemini", "cli": "agy", "tiers": ["T0", "T1"], "strengths": ["research", "docs"]},
     {"pattern": "gemini-*-argon*", "pool": "google:gemini", "cli": "agy", "tiers": ["T1", "T2"], "strengths": ["research", "ui", "review"]},
     {"pattern": "gemini-*-neon*", "pool": "google:gemini", "cli": "agy", "tiers": ["T1", "T2"], "strengths": ["research", "ui", "review"]},
