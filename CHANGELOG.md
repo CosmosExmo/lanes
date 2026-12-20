@@ -2,44 +2,58 @@
 
 ## 2.5.0 — unreleased
 
-### Windows lane access (PR #5)
+Fixes from real use on Windows (Claude Code lead, codex write lanes, agy reviews, 16-20 Dec 2026).
 
-- `--add-dir` refuses a directory that equals, contains or lies inside the lanes cache or the lanes install dir, and (on
-  Windows) drive-relative values such as `D:build` or `\\foo` ("give a fully qualified path"). The supplied path is kept as is;
-  `strip()` only detects blank input.
-- agy effort: `no_effort_models` now lists the orchestrator ids (`gemini-pro-orchestrator*`) instead of `*-argon`; the
-  discovery probe uses the same helper (`discover.without_effort`), so probing such a model drops `--effort` too.
+### Lanes commit, and lanes' own git is pinned
+- `lanes run --commit [--commit-message M]` (or `"commit": true` in config.json): a write job that ends `done` is
+  committed by lanes in its worktree, outside the worker's sandbox, with hooks off. Default subject: the answer's first
+  prose line. The status line shows `committed=<sha> base=.. head=.. ahead=N`. A failed commit makes the job `partial`.
+  Workers still get no git metadata (codex cannot write the worktree's `index.lock`), and the preamble now tells write
+  workers not to try committing.
+- Every git call lanes makes on a lane worktree pins the admin dir recorded when the worktree was made (meta `gitdir`),
+  with hooks, fsmonitor, external diff and textconv off and `GIT_CEILING_DIRECTORIES` set. A worker that rewrites or
+  removes `<wt>/.git` fails the job instead of steering lanes' git. A worktree holding a symlink or junction is not
+  committed; a nested repository is not committed as a gitlink.
 
-- The missing-`rg` hint names the platform's tools (Select-String/findstr on Windows, grep on POSIX) and uses
-  `compat.which`, so an extensionless shim does not count as `rg`.
+### Results that say what happened
+- A codex write job whose commands the sandbox refused (`codex exec` rejects every approval request) is `partial` or
+  `failed`, never `done`; read jobs get a note. A plain access-denied the worker did not escalate stays an ordinary
+  failed command.
+- A model the CLI does not know is `failed` ("model not found", hint `lanes discover --refresh`); codex exits 0 there.
+  A model that rejects `--effort` is re-run once without it. Both only count when the run gave no answer or failed.
+- Non-`done` lines name the reason: `timeout after N s` (paused time not counted), `exit code N`, `killed or died`,
+  `commit failed: ...`. `--timeout` defaults to config `timeouts` (`"codex:write"`, `"codex"`, `"write"`), else 1800 s.
+- When an answer ends with a ```` ```json ```` block it is saved as `answer.json`; `lanes wait <id> --field PATH`
+  prints just that value. `wait`/`run` report `lane` (the worktree id `--resume` takes) and `git` (`base`, `head`,
+  `ahead`, `dirty_files`).
+- `lanes pick --kind review` warns when no pool other than the author's is left.
 
-- agy effort drop is now narrow: `--effort` is left out only for models matching the adapter's `no_effort_models`
-  (`gemini-*-argon`) and for the value "default"; unsuffixed ids such as `claude-sonnet-5-5` keep a requested effort.
-  The flag is removed from the template before substitution, so a prompt or model that reads "--effort" cannot confuse it.
+### Process control
+- `jobs/<id>/pid` holds the CLI's pid. `lanes ps` lists running lanes with their whole process tree and CPU time
+  (MCP servers and test binaries the CLI started included).
+- `lanes pause [id]` / `unpause [id]` freeze and thaw a lane's tree (Windows `NtSuspendProcess`, POSIX `SIGSTOP`);
+  `lanes quiesce` / `unquiesce` do every lane. The timeout clock stops while a job is paused. The lanes wrapper is never
+  frozen, only the CLI the wrapper started and its descendants.
+- `--priority below-normal` (or `"priority"` in config.json) starts the CLI and its children at lower CPU priority.
 
-- Reviews of 2.4.0 applied. Removed the automatic git-dir grants for codex write jobs: workers do not commit (the lead
-  commits from the diff), and writable git metadata let a worker change config that the parent's git later runs.
-- `--add-dir`: empty or whitespace values are refused, relative values resolve against the job's cwd, and only
-  directories actually passed to the CLI are recorded in `meta.json` and named in the preamble.
-- agy takes `--add-dir` in read mode only (in write modes it makes the dir editable); ignored there with a note.
-- The preamble's write sentence lists the effective writable roots instead of "a directory the task names".
-- The outside-path warning normalizes `..`, understands UNC and quoted paths with spaces, skips URLs and one-segment
-  tokens like `/plan`, counts the `--add-dir` dirs as inside, and is tested with explicit Windows/POSIX path rules.
+### Worktree lifecycle
+- `lanes gc [--unmerged] [--dry-run]` removes lane worktrees whose branch is merged into the lead's branch (and
+  marks their unmarked jobs `used`; `--unmerged` removes the rest and marks them `wasted`). Dirty or running worktrees
+  are kept. Links inside are removed without being followed. Squash merges of several commits are not detected (kept).
+- `lanes sync <worktree id> [--onto REF]` merges the lead's branch into a lane worktree; conflicts are aborted and listed.
+- `lanes ledger` points at `gc` when jobs are unmarked.
 
-- `lanes run --add-dir PATH` (repeatable): codex write lanes get the directory as writable (e.g. a `CARGO_TARGET_DIR` on
-  another drive), agy lanes get it as a readable workspace dir. A codex write job in a worktree also gets the
-  repo's git dirs (its own gitdir, objects, refs, logs), so `git commit` works inside the worktree. `CARGO_TARGET_DIR` is never picked up on its own.
-- The preamble lets a worker write to a directory the task names (so an `--add-dir` target is not refused).
-- agy: when the prompt names absolute paths outside the working directory and no `--add-dir` is set, `lanes run`
-  warns that agy reads only its cwd.
-
-- agy: `--effort` is left out for a model whose slug has no effort suffix (`gemini-pro-orchestrator-argon`: "--effort is
-  not supported for model") and for an effort value agy does not list ("default"). Both used to fail the job at once.
-
-- Workers may read any path the task names. The preamble said "Work only inside the current directory", which codex
-  read as a ban on reading files outside it (notes, logs); it now limits writes only.
-- When `rg` is not on PATH the preamble tells the worker to use Select-String, findstr or git grep, so it stops
-  losing turns to "command not found".
+### Directory access (Windows-verified)
+- `lanes run --add-dir PATH` (repeatable): writable for codex write lanes (e.g. a shared `CARGO_TARGET_DIR`), readable
+  for agy read lanes (agy reads only its cwd otherwise; in write modes agy would make it editable, so it is ignored with
+  a note). Refused: empty values, drive-relative Windows paths (`D:build`, `\\foo`), and anything overlapping the lanes
+  cache or install dir. Relative values resolve against the job's cwd.
+- Workers may read any path the task names; writes stay in the cwd and the `--add-dir` dirs. agy prints a warning
+  when a prompt names absolute paths it cannot read.
+- agy: `--effort` is left out for models listed in `no_effort_models` (`gemini-pro-orchestrator*`) and for the value
+  `default`, in runs and in the discovery probe.
+- When `rg` is not on PATH the preamble names Select-String/findstr (Windows) or grep (POSIX).
+- Tests run on Windows without the `tzdata` package.
 
 ## 2.3.3 — 2026-12-19
 

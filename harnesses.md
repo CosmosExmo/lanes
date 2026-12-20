@@ -5,7 +5,7 @@ Part 2 headless notes per CLI (what `lanes run` does) · Part 3 orchestrating fr
 
 Syntax in Part 1 verified 2026-11-09 against codex 0.166.0, opencode 2.2.5, kimi 2.5.2, pi 1.5.0 +
 pi-subagents 0.86.0, Claude Code 2.1.319 and code.claude.com docs. Part 2 and 3 verified 2026-11-26 live
-against claude 2.1.332, codex 0.172.0, agy 1.5.18, cursor-agent 2026.11.22, pi 1.6.0, opencode 2.3.2.
+against claude 2.1.353, codex 0.177.4, agy 1.6.1, cursor-agent 2026.11.22, pi 1.6.0, opencode 2.3.2.
 Gemini CLI and Copilot sections are older and unverified since. Re-check after a major version bump:
 `lanes selftest` compares installed versions and required flags with `adapters.json`; grep a binary's
 strings or bundled docs rather than trusting this file.

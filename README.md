@@ -63,9 +63,9 @@ JSON and adds the hook's output to the context, as Claude Code does (Codex, Qwen
 
 | CLI | Pools it reaches | Quota source | Verified version | Notes |
 |---|---|---|---|---|
-| `claude` | Anthropic | `claude -p "/usage"` (no tokens) | 2.1.332 | The only way Anthropic is reached; Anthropic logins inside pi/opencode are ignored |
-| `codex` | ChatGPT | `codex app-server` rate-limit RPC | 0.172.0 | Credit balance can be spent after the limit, so a run that would cross the plan limit needs approval |
-| `agy` | Google, plus the Claude/GPT groups on that plan | `agy -p "/usage"` (no tokens) | 1.5.18 | Cannot run shell headless unless `agy_allow_shell` is set |
+| `claude` | Anthropic | `claude -p "/usage"` (no tokens) | 2.1.353 | The only way Anthropic is reached; Anthropic logins inside pi/opencode are ignored |
+| `codex` | ChatGPT | `codex app-server` rate-limit RPC | 0.177.4 | Credit balance can be spent after the limit, so a run that would cross the plan limit needs approval |
+| `agy` | Google, plus the Claude/GPT groups on that plan | `agy -p "/usage"` (no tokens) | 1.6.1 | Cannot run shell headless unless `agy_allow_shell` is set |
 | `cursor-agent` | Cursor | none official; opt-in via `cursor_read_quota` | 2026.11.22-e9042b2 | Monthly window; on-demand billing on paid plans |
 | `pi` | Multi-provider: routed to the provider's pool | read from that pool's own CLI | 1.6.0 | Only an OAuth credential is the subscription; any other credential type is API billing |
 | `opencode` | Multi-provider: routed to the provider's pool | none (reactive limit tracking) | 2.3.2 | Run with `--standalone` |

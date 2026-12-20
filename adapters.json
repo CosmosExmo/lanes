@@ -1,7 +1,7 @@
 {
   "claude": {
     "bin": "claude",
-    "verified_version": "2.1.332",
+    "verified_version": "2.1.353",
     "version_cmd": ["claude", "--version"],
     "help_cmd": ["claude", "--help"],
     "required_flags": ["--model", "--effort", "--permission-mode", "--output-format", "--disallowedTools"],
@@ -19,7 +19,7 @@
   },
   "codex": {
     "bin": "codex",
-    "verified_version": "0.172.0",
+    "verified_version": "0.177.4",
     "version_cmd": ["codex", "--version"],
     "help_cmd": ["codex", "exec", "--help"],
     "required_flags": ["--model", "--config", "--sandbox", "--ephemeral", "--skip-git-repo-check", "--output-last-message", "--add-dir"],
@@ -38,7 +38,7 @@
   },
   "agy": {
     "bin": "agy",
-    "verified_version": "1.5.18",
+    "verified_version": "1.6.1",
     "version_cmd": ["agy", "--version"],
     "help_cmd": ["agy", "--help"],
     "required_flags": ["--model", "--effort", "--mode", "--output-format", "--settings", "--add-dir"],

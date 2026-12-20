@@ -6,7 +6,7 @@ from _common import *
 log("codex")
 a = sys.argv[1:]
 if a[:1] == ["--version"]:
-    print("codex-cli 0.172.0")
+    print("codex-cli 0.177.4")
 elif a[:2] == ["exec", "--help"]:
     show_help("codex")
 elif a[:2] == ["debug", "models"]:
