@@ -357,6 +357,10 @@ def _spawn(spec, m, env, timeout_s):
                 _kill(p)
                 raise
             finally:
+                # POSIX: nothing the worker started may outlive the job (lanes then deletes and commits in its
+                # worktree). Windows gets this from the kill-on-close job object.
+                compat.reap_group(p.pid)
+                compat.close_job(p)  # Windows: closing the kill-on-close job ends what the CLI left running
                 if m.get("pgid") == p.pid:  # the CLI is gone: its pid may be reused, so pause must not find it
                     m["pgid"] = None
                     with contextlib.suppress(OSError):

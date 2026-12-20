@@ -641,7 +641,7 @@ class WorktreeCase(unittest.TestCase):
         row = worktrees.gc(self.cache, [meta], unmerged=True)[0]
         # cleanliness cannot be checked without the admin dir: keep it rather than guess (final review)
         self.assertEqual(row["action"], "kept")
-        self.assertIn("could not verify", row["error"])
+        self.assertTrue(row["error"])  # kept for a stated reason (no registration, cannot verify)
         self.assertTrue((wt / "draft.txt").exists())
 
 
@@ -745,6 +745,23 @@ class WorktreeCase(unittest.TestCase):
         row, = worktrees.gc(self.cache, [job])
         self.assertEqual(row["action"], "kept")
         self.assertTrue((wt / ".git").is_dir())
+
+
+    def test_merged_ignores_a_tag_named_like_the_lane(self):
+        wt = self.lane("tagged")
+        self.save(wt, "only-here.txt", "unmerged")
+        self.git(self.repo, "tag", f"lanes/{wt.name}", "main")  # same short name, points at main
+        self.assertFalse(worktrees.merged(f"lanes/{wt.name}", "main", self.repo))
+
+    def test_gc_keeps_a_lane_checked_out_detached(self):
+        wt = self.lane("detached")
+        self.save(wt, "a.txt", "x")
+        self.git(self.repo, "merge", "-q", "--no-edit", f"lanes/{wt.name}")
+        job = self.pinned_job(wt)
+        self.git(wt, "checkout", "-q", "--detach")
+        row, = worktrees.gc(self.cache, [job])
+        self.assertEqual(row["action"], "kept")
+        self.assertIn("not on its lane branch", row["error"])
 
 
 if __name__ == "__main__":

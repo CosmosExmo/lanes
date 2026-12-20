@@ -384,8 +384,9 @@ def _rgit(common, *args, timeout=_TIMEOUT):
 
 
 def _merged(wt_branch, target, repo):
-    head, dest = _rev(repo, wt_branch), _rev(repo, target)
     ref = wt_branch if wt_branch.startswith("refs/heads/") else f"refs/heads/{wt_branch}"
+    # full refs only, on the repo's own git dir: a tag named like the lane must not stand in for it
+    head, dest = _rev(repo, ref, gitdir=str(repo)), _rev(repo, target, gitdir=str(repo))
     log = _output(_rgit(repo, "reflog", "show", "--format=%H%x00%gs", ref, "--"))
     # Lanes creates its branch from the then-current HEAD. The target might have advanced since.
     if any(line.startswith(head + "\0branch: Created from ") for line in log.splitlines()):
@@ -402,7 +403,10 @@ def _landed(head, dest, repo):
     """True when every file the lane changed since the merge base is byte-identical (same blob and mode) in the
     target, or deleted there too: the lane's work is in the target even if it came by squash or cherry-pick.
     `git cherry` is not used: its patch ids ignore whitespace, so a different change could pass for the same one."""
-    bases = _output(_rgit(repo, "merge-base", "--all", head, dest)).split()
+    found = _rgit(repo, "merge-base", "--all", head, dest)
+    if found.returncode == 1:  # unrelated histories: nothing of the lane can be in the target
+        return False
+    bases = _output(found).split()
     if len(bases) != 1:  # criss-cross history: one base could hide a conflict resolution that did not land
         return False
     # diff-tree compares the two trees only, gitlink (submodule pointer) changes included
@@ -431,7 +435,10 @@ def merged(wt_branch, target, repo):
     the target has not changed those files again). A branch still at its creation tip, or unreadable, is not merged.
     """
     try:
-        common = Path(repo) if (Path(repo) / "HEAD").is_file() else Path(repo) / ".git"  # a git dir or a checkout
+        if (Path(repo) / "HEAD").is_file():
+            common = Path(repo)  # already a git dir
+        else:  # a trusted checkout, main or linked
+            common = Path(_output(_invoke(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")).strip())
         return _merged(wt_branch, target, common)
     except (OSError, ValueError):
         return False
@@ -546,13 +553,20 @@ def _nested_repos(wt):
     checkouts, clones, `git init` in an ignored dir) and bare repositories (HEAD + objects + refs)."""
     root = Path(wt) / ".git"
     found = [".git"] if compat.is_link(root) or (root.exists() and not root.is_file()) else []
+    def kind(path):  # "file", "dir" or None, never following a link or junction
+        try:
+            if compat.is_link(path):
+                return None
+            mode = path.lstat().st_mode
+        except OSError:
+            return None
+        return "dir" if stat.S_ISDIR(mode) else "file" if stat.S_ISREG(mode) else None
     for entry, linked in _walk(wt, skip_git=True):
-        if linked:
-            continue
         name = entry.name.casefold() if compat.WINDOWS or sys.platform == "darwin" else entry.name
-        if name == ".git":  # Windows and macOS find `.GIT` too
+        if name == ".git":  # a link named .git counts too; Windows and macOS find `.GIT` as well
             found.append(entry.relative_to(wt).as_posix())
-        elif entry.is_dir() and (entry / "HEAD").is_file() and (entry / "objects").is_dir() and (entry / "refs").is_dir():
+        elif not linked and kind(entry) == "dir" and kind(entry / "HEAD") == "file" \
+                and kind(entry / "objects") == "dir" and kind(entry / "refs") == "dir":
             found.append(entry.relative_to(wt).as_posix())
     return found
 
@@ -598,19 +612,23 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
             branch = branch or entry.get("branch")
             if not branch:
                 raise OSError("worktree has no checked-out branch")
+            full = branch if branch.startswith("refs/heads/") else f"refs/heads/{branch}"
+            if entry.get("branch") != full:  # detached HEAD or another branch: its commits are not the lane branch's
+                raise OSError("the worktree is not on its lane branch (detached or switched); kept")
             row["branch"] = branch.removeprefix("refs/heads/")
             # merged into the branch of the checkout the lead ran lanes from (recorded `repo`), else the main checkout's
             lead = _registration(repo, [main, *entries]) if repo and _canonical(repo) != _canonical(wt) else {}
             dest = (lead.get("branch") or main.get("branch")) if target is None else target
             if not dest:
                 raise OSError("main worktree has no current branch; supply a target")
-            dest = dest.removeprefix("refs/heads/")
-            # the target must be a real branch other than the lane's: `lanes/x~0` would make a lane its own target
-            is_ref = any(not _rgit(common, "show-ref", "--verify", "--quiet", f"refs/{kind}/{dest}").returncode
-                         for kind in ("heads", "tags"))
-            if dest == row["branch"] or not is_ref:
+            # a full ref, never a short name a same-named tag could shadow; a branch or tag other than the lane's
+            # own (`lanes/x~0` would make a lane its own target)
+            candidates = [dest] if dest.startswith("refs/") else [f"refs/heads/{dest}", f"refs/tags/{dest}"]
+            dest_ref = next((r for r in candidates if r.startswith(("refs/heads/", "refs/tags/"))
+                             and not _rgit(common, "show-ref", "--verify", "--quiet", r).returncode), None)
+            if dest_ref is None or dest_ref == f"refs/heads/{row['branch']}":
                 raise OSError(f"target {dest!r} is not a branch or tag other than the lane's own; pass --target REF")
-            landed = _merged(branch, dest, common)
+            landed = _merged(branch, dest_ref, common)
             if not landed and not unmerged:
                 continue
             dirty = info(wt, gitdir=gitdir)["dirty_files"]  # --unmerged too: uncommitted work is never removed
@@ -620,6 +638,10 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
                 raise OSError("the worktree has uncommitted changes; kept (commit or discard them first)")
             if "locked" in entry:
                 raise OSError("worktree is locked")
+            head_links = {k: v for k, v in _head_entries(wt, gitdir).items() if v[0] == "160000"}
+            index_links = {k: v for k, v in _index_entries(wt, gitdir).items() if v[0] == "160000"}
+            if head_links != index_links:  # status ignores submodules, so a staged pointer change hides there
+                raise OSError("a submodule pointer change is staged but not committed; kept")
             # lanes' git ignores submodules, so work inside a populated one is invisible to the dirty check
             nested = _nested_repos(wt)
             if nested:

@@ -93,7 +93,7 @@ lanes run --pool P --cli C [--provider V] --model M --effort E --mode write --wo
           --prompt-file brief.md --tier T1 --kind write --task code   # blocks until done, prints status + answer
 lanes wait <id> [<id> ...]           # collects --bg jobs: one blocking call for all of them; never poll in a loop
 lanes mark <id> used|reworked|wasted # outcome into the ledger; `lanes ledger` prints totals
-lanes gc [--unmerged] [--dry-run]    # remove merged lane worktrees, mark their jobs used (unmerged: wasted)
+lanes gc [id ...] [--unmerged] [--dry-run]  # remove merged lane worktrees, mark jobs used (unmerged: wasted)
 lanes ps | pause [id] | unpause [id] # lane process trees; freeze/thaw them (timeout clock stops); quiesce = all
 lanes unmapped [--ack]               # models no rule covers + report link (see Unmapped models)
 ```
@@ -166,7 +166,8 @@ without it. A non-`done` line names the reason (`timeout after N s`, `exit code 
    accept it, `--resume` it or discard it).
    Read the diff yourself (T3), run the tests, merge the branch. If it needs shell (tests), `--needs-shell`.
    If main moved meanwhile, `lanes sync <worktree id>` merges it in (conflicts are aborted and listed). After
-   merging, `lanes gc` removes merged worktrees and marks their jobs `used`.
+   merging, `lanes gc` removes merged worktrees and marks their jobs `used`. The cache is shared by every repo and
+   session on the machine: pass worktree ids with `--unmerged` (`lanes gc <id> --unmerged`), and use `--dry-run` first.
 6. **No silent fallback.** A failed or `limit` lane is reported to the user in one line; you then pick the next
    `pick` row yourself and `lanes mark <id> wasted`. A limit-cut write continues with `--resume <job>` in the same worktree.
 7. **No nesting.** Lane prompts say "do not delegate". `lanes run` exits 3 inside a lane: then do the work yourself.

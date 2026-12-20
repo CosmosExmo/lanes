@@ -320,7 +320,11 @@ def cmd_gc(args):
     """Remove lane worktrees whose branch is merged (and, with --unmerged, the rest), and fill in the ledger
     outcome they imply where it is still unmarked: merged = used, removed unmerged = wasted."""
     runner.refuse_nested()
-    acts = worktrees.gc(state.CACHE_DIR(), _all_metas(), target=args.target, unmerged=args.unmerged,
+    metas = _all_metas()
+    if args.ids:  # only these worktrees (the first job's id, as `run`/`wait` print it in worktree=...)
+        wanted = {runner._jid(i) for i in args.ids}
+        metas = [m for m in metas if m.get("worktree") and Path(m["worktree"]).name in wanted]
+    acts = worktrees.gc(state.CACHE_DIR(), metas, target=args.target, unmerged=args.unmerged,
                         dry_run=args.dry_run)
     marked = 0
     if not args.dry_run:
@@ -483,6 +487,7 @@ def main(argv=None):
     add("quiesce", cmd_quiesce, help="pause every running lane")
     add("unquiesce", cmd_unquiesce, help="unpause every lane")
     s = add("gc", cmd_gc, help="remove merged lane worktrees and mark their jobs used")
+    s.add_argument("ids", nargs="*", help="only these worktree ids (default: every lane worktree in the cache)")
     s.add_argument("--target", help="branch they must be merged into (default: the main checkout's branch)")
     s.add_argument("--unmerged", action="store_true", help="also remove unmerged finished worktrees (marked wasted)")
     s.add_argument("--dry-run", action="store_true")
