@@ -6,7 +6,7 @@ from _common import *
 log("agy")
 a = sys.argv[1:]
 if a[:1] == ["--version"]:
-    print("1.5.18")
+    print("1.6.1")
 elif a[:1] == ["--help"]:
     show_help("agy")
 elif a[:1] == ["models"]:

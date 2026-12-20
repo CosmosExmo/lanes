@@ -4,16 +4,16 @@ import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 # `discover -s tests` does not import tests/__init__.py, so repeat the path setup
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from lanelib import quota
 from lanelib.quota import Window
+from _platform import zone  # noqa: E402
 
 FIX = Path(__file__).resolve().parent / "fixtures"
-IST = ZoneInfo("Europe/Istanbul")
+IST = zone("Europe/Istanbul")
 
 
 def fx(name):
@@ -106,7 +106,7 @@ class QuotaCase(unittest.TestCase):
         self.assertAlmostEqual(g["weekly"].used_pct, 19.0)
         self.assertEqual(g["5h"].length_min, 300)
         self.assertEqual(g["5h"].resets_at,
-                         datetime(2026, 11, 26, 12, 36, 52, tzinfo=ZoneInfo("UTC")).timestamp())
+                         datetime(2026, 11, 26, 12, 36, 52, tzinfo=zone("UTC")).timestamp())
 
     def test_agy_remaining_fraction_is_clamped(self):
         """M5"""
@@ -118,7 +118,7 @@ class QuotaCase(unittest.TestCase):
 
     def test_iso_timestamps_with_any_fraction_length(self):
         """M5: Python 3.9's fromisoformat only takes 3 or 6 fractional digits."""
-        base = datetime(2026, 11, 26, 12, 0, 0, tzinfo=ZoneInfo("UTC")).timestamp()
+        base = datetime(2026, 11, 26, 12, 0, 0, tzinfo=zone("UTC")).timestamp()
         for text, frac in (("2026-11-26T12:00:00Z", 0), ("2026-11-26T12:00:00.5Z", 0.5),
                            ("2026-11-26T12:00:00.12Z", 0.12), ("2026-11-26T12:00:00.1234567891Z", 0.123456),
                            ("2026-11-26T12:00:00.123456789+00:00", 0.123456), ("2026-11-26T15:00:00.25+03:00", 0.25)):

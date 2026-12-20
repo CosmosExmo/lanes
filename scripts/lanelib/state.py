@@ -11,7 +11,8 @@ from pathlib import Path
 from . import compat
 
 DEFAULT_CONFIG = {"cursor_read_quota": False, "agy_allow_shell": False,
-                  "orchestrator_reserve_pct": 3, "prompt_hint": False, "agent_guard": False}
+                  "orchestrator_reserve_pct": 3, "prompt_hint": False, "agent_guard": False,
+                  "commit": False, "priority": None, "timeouts": {}}
 
 
 def CACHE_DIR() -> Path:

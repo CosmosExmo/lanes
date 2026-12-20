@@ -122,6 +122,33 @@ class EnvArgvTests(RunnerCase):
             cfg = json.loads(runner.child_env(ADAPTERS["opencode"], mode)["OPENCODE_CONFIG_CONTENT"])
             self.assertEqual(cfg["permission"]["subagent"], "deny")
 
+    def test_agy_effort_dropped_only_for_listed_models_and_default(self):
+        pf = self.prompt()
+        for model, effort, has in (("gemini-3.8-flash-low", "low", True), ("claude-sonnet-5-5", "high", True),
+                                   ("gemini-pro-orchestrator-argon", "high", False),
+                                   ("gemini-3.8-flash-low", "default", False)):
+            lane = {**AGY, "model": model, "effort": effort}
+            for mode in ("read", "write", "write_shell"):
+                argv, _ = runner.build_argv(ADAPTERS["agy"], lane, mode, pf, self.tmp / "o", 60)
+                self.assertEqual("--effort" in argv, has, (model, effort, mode))
+                self.assertEqual(effort in argv, has, (model, effort, mode))  # the value goes with the flag
+                self.assertEqual(argv[argv.index("--model") + 1], model)
+
+    def test_probe_template_drops_effort_for_orchestrator_models(self):
+        tpl = ADAPTERS["agy"]["run"]["read"]
+        for model, kept in (("gemini-pro-orchestrator-argon", False), ("gemini-pro-orchestrator-neon", False),
+                            ("gemini-4-neon-low", True)):
+            argv = discover.fill_template(discover.without_effort(ADAPTERS["agy"], model, "low", tpl),
+                                          model=model, effort="low", prompt="p", cwd="c")
+            self.assertEqual("--effort" in argv, kept, model)
+
+    def test_effort_drop_survives_a_prompt_that_looks_like_the_flag(self):
+        pf = self.prompt("--effort")
+        lane = {**AGY, "model": "gemini-pro-orchestrator-argon", "effort": "high"}
+        argv, _ = runner.build_argv(ADAPTERS["agy"], lane, "read", pf, self.tmp / "o", 60)
+        self.assertEqual(argv.count("--effort"), 1)  # only the prompt text itself
+        self.assertNotIn("high", argv)
+
     def test_claude_argv_is_guarded_and_reads_prompt_on_stdin(self):
         pf = self.prompt("PROMPT-BODY")
         lane = {"pool": "anthropic", "cli": "claude", "provider": None, "model": "sonnet", "effort": "low"}
@@ -500,6 +527,145 @@ class ExecTests(RunnerCase):
                 self.assertEqual((d / n).stat().st_mode & 0o777, 0o600, n)
         self.assertTrue((d / "prompt.txt").read_text().startswith(runner.PREAMBLE))
         self.assertIn("do the thing", (d / "prompt.txt").read_text())
+
+
+class AddDirTests(RunnerCase):
+    def argv(self, jid):
+        return json.loads((runner._jobs() / jid / "argv.json").read_text())["argv"]
+
+    def pairs(self, argv):
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "--add-dir"]
+
+    def test_codex_write_gets_add_dir_but_read_does_not(self):
+        pf, extra = self.prompt(), [str(self.tmp / "tgt")]
+        argv, _ = runner.build_argv(ADAPTERS["codex"], CODEX, "write", pf, self.tmp / "o", 60, add_dirs=extra)
+        self.assertEqual(self.pairs(argv), extra)
+        argv, _ = runner.build_argv(ADAPTERS["codex"], CODEX, "read", pf, self.tmp / "o", 60, add_dirs=extra)
+        self.assertEqual(self.pairs(argv), [])  # read-only sandbox: nothing is writable
+
+    def test_agy_gets_add_dir_in_read_mode_only(self):
+        pf, extra = self.prompt(), [str(self.tmp / "notes")]
+        argv, _ = runner.build_argv(ADAPTERS["agy"], AGY, "read", pf, self.tmp / "o", 60, add_dirs=extra)
+        self.assertEqual(self.pairs(argv), extra)
+        for mode in ("write", "write_shell"):  # agy makes an added dir an editable workspace extension
+            argv, _ = runner.build_argv(ADAPTERS["agy"], AGY, mode, pf, self.tmp / "o", 60, add_dirs=extra)
+            self.assertEqual(self.pairs(argv), [], mode)
+
+    def test_clis_without_the_flag_get_nothing(self):
+        pf = self.prompt()
+        argv, _ = runner.build_argv(ADAPTERS["kimi"], KIMI, "read", pf, self.tmp / "o", 60, add_dirs=["x"])
+        self.assertNotIn("--add-dir", argv)
+
+    def test_codex_worktree_job_gets_only_the_dirs_asked_for(self):
+        self.inv(P("chatgpt", "codex"))
+        repo, target = self.repo(), self.tmp / "target"
+        target.mkdir()
+        jid = self.start(CODEX, mode="write", cwd=repo, worktree=True, add_dirs=[str(target)])
+        dirs = self.pairs(self.argv(jid))
+        self.assertEqual([Path(d) for d in dirs], [target.resolve()])  # no git metadata is ever granted
+        self.assertEqual(self.meta(jid)["add_dirs"], dirs)
+        prompt = (runner._jobs() / jid / "prompt.txt").read_text()
+        self.assertIn(f"these directories: {target.resolve()}.", prompt)
+
+    def test_worktree_job_without_add_dir_has_no_flag_and_plain_preamble(self):
+        self.inv(P("chatgpt", "codex"))
+        jid = self.start(CODEX, mode="write", cwd=self.repo(), worktree=True)
+        self.assertEqual(self.pairs(self.argv(jid)), [])
+        self.assertEqual(self.meta(jid)["add_dirs"], [])
+        self.assertIn("Write only inside the current directory.", (runner._jobs() / jid / "prompt.txt").read_text())
+
+    def test_ignored_add_dir_is_not_recorded_or_announced(self):
+        self.inv(P("google:gemini", "agy"))
+        d = self.tmp / "d"
+        d.mkdir()
+        with mock.patch("sys.stderr", io.StringIO()) as err:
+            jid = self.start(AGY, mode="write", cwd=self.repo(), worktree=True, add_dirs=[str(d)])
+        self.assertIn("does not take --add-dir in write mode", err.getvalue())
+        self.assertEqual(self.meta(jid)["add_dirs"], [])
+        self.assertNotIn(str(d), (runner._jobs() / jid / "prompt.txt").read_text())
+
+    def test_read_job_without_add_dir_has_no_flag(self):
+        self.inv(P("chatgpt", "codex"))
+        self.assertEqual(self.pairs(self.argv(self.start(CODEX))), [])
+
+    def test_empty_or_missing_add_dir_is_refused(self):
+        for bad in ("", "   "):
+            self.assertIn("got an empty value", self.die(2, add_dirs=[bad]))
+        self.assertIn("--add-dir is not a directory", self.die(2, add_dirs=[str(self.tmp / "nope")]))
+
+    def test_relative_add_dir_is_relative_to_the_job_cwd(self):
+        self.inv(P("chatgpt", "codex"))
+        repo = self.repo()
+        (repo / "sub").mkdir()
+        jid = self.start(CODEX, mode="write", cwd=repo, worktree=True, add_dirs=["sub", "./sub"])
+        self.assertEqual([Path(d) for d in self.meta(jid)["add_dirs"]], [(repo / "sub").resolve()])  # once
+
+    def test_outside_paths_windows_style(self):
+        text = (r'read E:\notes\a.md and "C:\Users\Jane Doe\x y.md", C:/Users/x/s.log, https://h/p/q?f=/a/b, '
+                r'E:\dev\my wt\in.rs. and E:\dev\wt\..\sec\k.pem, \\srv\sh\f.txt, /plan, </div>, E:\notes\a.md.')
+        self.assertEqual(runner.outside_paths(text, [r"E:\dev\my wt"]),
+                         [r"C:\Users\Jane Doe\x y.md", r"E:\notes\a.md", "C:/Users/x/s.log",
+                          r"E:\dev\wt\..\sec\k.pem", r"\\srv\sh\f.txt"])
+
+    def test_outside_paths_posix_and_roots(self):
+        text = "see /home/u/n.txt, /tmp/w/../x/y.rs and /work/wt/in.rs and /work/wt/../o.rs"
+        self.assertEqual(runner.outside_paths(text, ["/work/wt", "/tmp/x"]), ["/home/u/n.txt", "/work/wt/../o.rs"])
+        self.assertEqual(runner.outside_paths("E:\\b\\f.md", [r"E:\a", r"E:\b"]), [])  # extra roots count
+
+    def test_agy_warning_goes_away_when_the_dir_is_granted(self):
+        self.inv(P("google:gemini", "agy"))
+        notes = Path(tempfile.mkdtemp())  # outside self.tmp (and so outside the cwd and the cache)
+        self.addCleanup(shutil.rmtree, notes, True)
+        (notes / "a.md").write_text("x")
+        pf = self.tmp / "p.in"
+        pf.write_text(f'read "{notes / "a.md"}"')
+        for extra, warned in (([], True), ([str(notes)], False)):
+            with mock.patch("sys.stderr", io.StringIO()) as err:
+                runner.start_job(AGY, "read", pf, cwd=self.tmp, worktree=False, resume=None, bg=False,
+                                 allow_spend=False, timeout_s=60, meta=META, add_dirs=extra)
+            self.assertEqual("agy reads only its working directory" in err.getvalue(), warned)
+
+    def test_add_dir_of_the_lanes_cache_or_install_is_refused(self):
+        self.inv(P("chatgpt", "codex"))
+        cache = state.CACHE_DIR()
+        (cache / "worktrees").mkdir(parents=True, exist_ok=True)
+        for bad in (cache, cache / "worktrees", cache.parent, runner.ROOT, runner.ROOT / "scripts", runner.ROOT.parent):
+            msg = self.die(2, lane=CODEX, add_dirs=[str(bad)])
+            # the cache is checked first, so a dir that holds both (the install's parent when the checkout and the
+            # test's temp dir share /tmp) names the cache
+            c, b = cache.resolve(), Path(bad).resolve()
+            hits_cache = b == c or c in b.parents or b in c.parents
+            self.assertIn("lanes cache" if hits_cache else "lanes install", msg)
+
+    def test_drive_relative_add_dir_is_refused_on_windows(self):
+        with mock.patch.object(runner.compat, "WINDOWS", True):
+            for bad in ("D:build", "\\foo", "/foo"):
+                self.assertIn("fully qualified path", self.die(2, add_dirs=[bad]))
+            for ok in ("D:\\build", "D:/build", "\\\\srv\\share\\x"):
+                self.assertIn("not a directory", self.die(2, add_dirs=[ok]))  # passes the form check
+
+
+class PreambleTests(RunnerCase):
+    def test_preamble_limits_writes_not_reads(self):
+        self.assertNotIn("Work only inside", runner.PREAMBLE)
+        self.assertIn("Write only inside the current directory", runner.PREAMBLE)
+        self.assertIn("read any file or directory the task names", runner.PREAMBLE)
+
+    def test_rg_hint_only_when_rg_is_missing_and_names_the_platforms_tools(self):
+        with mock.patch.object(runner.compat, "which", return_value=None):
+            with mock.patch.object(runner.compat, "WINDOWS", True):
+                self.assertIn("use Select-String, findstr or git grep", runner.preamble())
+            with mock.patch.object(runner.compat, "WINDOWS", False):
+                self.assertIn("use grep or git grep", runner.preamble())
+                self.assertNotIn("Select-String", runner.preamble())
+            self.assertTrue(runner.preamble().startswith(runner.PREAMBLE))
+        with mock.patch.object(runner.compat, "which", return_value="/usr/bin/rg"):
+            self.assertEqual(runner.preamble(), runner.PREAMBLE)
+
+    def test_job_prompt_carries_the_hint(self):
+        with mock.patch.object(runner.compat, "which", return_value=None):
+            jid = self.start()
+        self.assertIn("`rg` is not installed", (state.CACHE_DIR() / "jobs" / jid / "prompt.txt").read_text())
 
 
 class InventoryLockTests(RunnerCase):

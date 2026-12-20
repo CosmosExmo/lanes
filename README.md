@@ -63,9 +63,9 @@ JSON and adds the hook's output to the context, as Claude Code does (Codex, Qwen
 
 | CLI | Pools it reaches | Quota source | Verified version | Notes |
 |---|---|---|---|---|
-| `claude` | Anthropic | `claude -p "/usage"` (no tokens) | 2.1.332 | The only way Anthropic is reached; Anthropic logins inside pi/opencode are ignored |
-| `codex` | ChatGPT | `codex app-server` rate-limit RPC | 0.172.0 | Credit balance can be spent after the limit, so a run that would cross the plan limit needs approval |
-| `agy` | Google, plus the Claude/GPT groups on that plan | `agy -p "/usage"` (no tokens) | 1.5.18 | Cannot run shell headless unless `agy_allow_shell` is set |
+| `claude` | Anthropic | `claude -p "/usage"` (no tokens) | 2.1.353 | The only way Anthropic is reached; Anthropic logins inside pi/opencode are ignored |
+| `codex` | ChatGPT | `codex app-server` rate-limit RPC | 0.177.4 | Credit balance can be spent after the limit, so a run that would cross the plan limit needs approval |
+| `agy` | Google, plus the Claude/GPT groups on that plan | `agy -p "/usage"` (no tokens) | 1.6.1 | Cannot run shell headless unless `agy_allow_shell` is set |
 | `cursor-agent` | Cursor | none official; opt-in via `cursor_read_quota` | 2026.11.22-e9042b2 | Monthly window; on-demand billing on paid plans |
 | `pi` | Multi-provider: routed to the provider's pool | read from that pool's own CLI | 1.6.0 | Only an OAuth credential is the subscription; any other credential type is API billing |
 | `opencode` | Multi-provider: routed to the provider's pool | none (reactive limit tracking) | 2.3.2 | Run with `--standalone` |
@@ -121,7 +121,7 @@ Native Windows works (no WSL needed). What differs from macOS/Linux:
 |---|---|
 | `lanes discover [--refresh] [--probe] [--json]` | Find pools, billing and quota. `--probe` sends one prompt per pool (about eight model calls), so use it deliberately |
 | `lanes pick --tier T0\|T1\|T2 --kind read\|write\|review [--task T] [--needs-shell] [--author-pool P] [--from P] [--n N]` | Ranked lanes for a job |
-| `lanes run --pool --cli [--provider V] --model --effort --mode read\|write\|write_shell --prompt-file F [--from POOL\|none] [--worktree] [--bg] [--resume ID] [--allow-spend]` | Run one lane headless. `--provider` is for multi-provider CLIs (pi, opencode); `--from` names your own pool when it cannot be detected; writes need `--worktree` or `--resume` |
+| `lanes run --pool --cli [--provider V] --model --effort --mode read\|write\|write_shell --prompt-file F [--from POOL\|none] [--worktree] [--add-dir PATH]... [--bg] [--resume ID] [--allow-spend]` | Run one lane headless. `--provider` is for multi-provider CLIs (pi, opencode); `--from` names your own pool when it cannot be detected; writes need `--worktree` or `--resume` |
 | `lanes wait <id>...` | Block until the jobs finish |
 | `lanes mark <id> used\|reworked\|wasted` | Record the outcome |
 | `lanes ledger [--since 1d]` | Ledger totals |
@@ -137,6 +137,7 @@ Exit codes: 0 ok; 2 usage/environment error or wait timeout; 3 nested delegation
 - No silent spend. Overage-capable pools never cross the plan limit automatically: `run` re-reads the quota and refuses (exit 4) a job that would not fit. `api` or `unknown` billing is not run without `--allow-spend`, which you pass only after agreeing to the spend. A lane must be one that `discover` found for its pool, so billing always comes from the pool that runs.
 - API-key variables (OpenAI, Anthropic, Google, Cursor, Moonshot, xAI, DeepSeek, Z.ai, OpenRouter and similar) are stripped from every child's environment so a stray key cannot switch a run to paid billing.
 - No nested delegation. A child gets `LANES_DEPTH=1`, and `lanes run` refuses (exit 3) when it is set.
+- `--add-dir PATH` (repeatable; relative to the current directory) gives one more directory to the worker: writable for a codex write lane (e.g. a `CARGO_TARGET_DIR` on another drive), readable for an agy read lane (agy treats it as an editable workspace dir in write modes, so it is ignored there and lanes says so). Empty values are refused. lanes never reads `CARGO_TARGET_DIR` on its own, because that would widen a sandbox silently. Workers do not commit: the lead commits from the diff.
 - Writes happen in a git worktree on branch `lanes/<job>`, never in your checkout (`write` needs `--worktree`). A write is judged by its diff, never by exit code: `done` means files changed, `partial` means files changed but the run failed (worktree kept), `no_changes` is a failure.
 - Children read their prompt from a file and get no stdin (`/dev/null`), except `claude`, which reads the prompt file on stdin.
 - Private data stays out of the inventory and ledger: they hold pool ids, models, numbers and cache-relative worktree paths, not accounts, emails, tokens or prompts, and anything echoed is redacted. Prompts and answers are stored locally under `jobs/<id>/` (mode 0600) and never in the ledger.
@@ -153,6 +154,9 @@ Optional file `~/.config/lanes/config.json` (override with `$LANES_CONFIG`):
 | `orchestrator_reserve_pct` | `3` | Share of your own pool's window held back for synthesis |
 | `prompt_hint` | `false` | Point the agent at the skill on matching prompts (hook) |
 | `agent_guard` | `false` | Refuse Claude Code `Agent`/`Task` calls without `model` and `effort` (hook) |
+| `commit` | `false` | Write jobs that end `done` are committed by lanes (as if `--commit` were passed) |
+| `priority` | `null` | `"below-normal"`: start every lane's CLI at lower CPU priority |
+| `timeouts` | `{}` | Default `--timeout` in seconds by `"cli:kind"`, `"cli"` or `"kind"` (e.g. `{"codex:write": 3600}`) |
 
 State lives in `~/.cache/lanes` (override with `$LANES_CACHE`): `inventory.json`, `ledger.jsonl`, `jobs/<id>/`, `worktrees/<id>/`.
 

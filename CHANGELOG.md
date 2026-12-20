@@ -1,5 +1,68 @@
 # Changelog
 
+## 2.5.0 — 2026-12-20
+
+Fixes from real use on Windows (Claude Code lead, codex write lanes, agy reviews, 16-20 Dec 2026).
+
+### Lanes commit, and lanes' own git is pinned
+- `lanes run --commit [--commit-message M]` (or `"commit": true` in config.json): a write job that ends `done` is
+  committed by lanes in its worktree, outside the worker's sandbox, with hooks off. Default subject: the answer's first
+  prose line. The status line shows `committed=<sha> base=.. head=.. ahead=N`. A failed commit makes the job `partial`.
+  Workers still get no git metadata (codex cannot write the worktree's `index.lock`), and the preamble now tells write
+  workers not to try committing.
+- Every git call lanes makes on a lane worktree pins the admin dir recorded when the worktree was made (meta `gitdir`),
+  with hooks, fsmonitor, external diff and textconv off and `GIT_CEILING_DIRECTORIES` set. A worker that rewrites or
+  removes `<wt>/.git` fails the job instead of steering lanes' git. A worktree holding a symlink or junction is not
+  committed; a nested repository is not committed as a gitlink.
+
+### Results that say what happened
+- When the codex sandbox refused commands (`codex exec` rejects every approval request), the status line says
+  "sandbox refused N command(s)", `done` included. It is a warning, not a verdict: codex usually works around a refusal
+  (44 of 119 real `done` write jobs had one). A plain access-denied the worker did not escalate is not counted.
+- A model the CLI does not know is `failed` ("model not found", hint `lanes discover --refresh`) instead of a bare exit code or "empty answer".
+  A model that rejects `--effort` is re-run once without it. Both only count when the run gave no answer or failed.
+- Non-`done` lines name the reason: `timeout after N s` (paused time not counted), `exit code N`, `killed or died`,
+  `commit failed: ...`. `--timeout` defaults to config `timeouts` (`"codex:write"`, `"codex"`, `"write"`), else 1800 s.
+- When an answer ends with a ```` ```json ```` block it is saved as `answer.json`; `lanes wait <id> --field PATH`
+  prints just that value. `wait`/`run` report `lane` (the worktree id `--resume` takes) and `git` (`base`, `head`,
+  `ahead`, `dirty_files`).
+- `lanes pick --kind review` warns when no pool other than the author's is left.
+
+### Process control
+- `jobs/<id>/pid` holds the CLI's pid. `lanes ps` lists running lanes with their whole process tree and CPU time
+  (MCP servers and test binaries the CLI started included).
+- `lanes pause [id]` / `unpause [id]` freeze and thaw a lane's tree (Windows `NtSuspendProcess`, POSIX `SIGSTOP`);
+  `lanes quiesce` / `unquiesce` do every lane. The timeout clock stops while a job is paused. The lanes wrapper is never
+  frozen, only the CLI the wrapper started and its descendants.
+- `--priority below-normal` (or `"priority"` in config.json) starts the CLI and its children at lower CPU priority.
+
+### Worktree lifecycle
+- `lanes gc [ID...] [--unmerged] [--dry-run]` removes lane worktrees whose branch is merged into the lead's branch
+  (and marks their unmarked jobs `used`; `--unmerged` removes clean unmerged ones and marks them `wasted`). Running
+  worktrees are kept. Links inside are removed without being followed.
+- gc removes a worktree only when its work is provably elsewhere: merged by ancestry, or every file the lane changed is
+  identical in the target (squash merges count). It keeps worktrees that are dirty, detached, not verifiable, hold a
+  nested or bare repository, a staged submodule pointer or files in an uninitialized submodule dir, and it never runs
+  `git worktree remove` or `prune` (git would follow the worker-writable `.git` file / touch other worktrees).
+  `lanes gc ID...` limits it to named worktrees; the cache is shared, so name them with `--unmerged`.
+- Known limits: gc does not lock against a `lanes run --resume` started in the same worktree while it runs, and a
+  process that renames directories inside the worktree during gc could race the link checks. On POSIX a worker helper
+  that left the CLI's process group can outlive the job (on Windows the job object ends it).
+- `lanes sync <worktree id> [--onto REF]` merges the lead's branch into a lane worktree; conflicts are aborted and listed.
+- `lanes ledger` points at `gc` when jobs are unmarked.
+
+### Directory access (Windows-verified)
+- `lanes run --add-dir PATH` (repeatable): writable for codex write lanes (e.g. a shared `CARGO_TARGET_DIR`), readable
+  for agy read lanes (agy reads only its cwd otherwise; in write modes agy would make it editable, so it is ignored with
+  a note). Refused: empty values, drive-relative Windows paths (`D:build`, `\\foo`), and anything overlapping the lanes
+  cache or install dir. Relative values resolve against the job's cwd.
+- Workers may read any path the task names; writes stay in the cwd and the `--add-dir` dirs. agy prints a warning
+  when a prompt names absolute paths it cannot read.
+- agy: `--effort` is left out for models listed in `no_effort_models` (`gemini-pro-orchestrator*`) and for the value
+  `default`, in runs and in the discovery probe.
+- When `rg` is not on PATH the preamble names Select-String/findstr (Windows) or grep (POSIX).
+- Tests run on Windows without the `tzdata` package.
+
 ## 2.3.3 — 2026-12-19
 
 - Gemini Helium (`gemini-helium`, released 2026-12-18) is a T0/T1 lane ahead of Hydrogen: Google positions it for

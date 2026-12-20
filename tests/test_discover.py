@@ -8,7 +8,6 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
-from zoneinfo import ZoneInfo
 
 # `discover -s tests` does not import tests/__init__.py, so repeat the path setup
 ROOT = Path(__file__).resolve().parent.parent
@@ -18,11 +17,12 @@ from lanelib import discover, state
 
 sys.path.insert(0, str(ROOT / "tests"))
 import _platform  # noqa: E402
+from _platform import zone  # noqa: E402
 from lanelib.discover import Pool
 from lanelib.quota import Window
 
 ADAPTERS = json.loads((ROOT / "adapters.json").read_text())
-NOW = datetime(2026, 11, 26, 14, 0, tzinfo=ZoneInfo("Europe/Istanbul")).timestamp()
+NOW = datetime(2026, 11, 26, 14, 0, tzinfo=zone("Europe/Istanbul")).timestamp()
 DAY = 86400
 
 

@@ -81,3 +81,18 @@ def base_env() -> dict:
         return {}
     keep = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "PATHEXT", "COMSPEC", "PYTHONPATH")
     return {k: os.environ[k] for k in keep if k in os.environ}
+
+
+def zone(name: str):
+    """ZoneInfo(name), or a fixed-offset stand-in when the tz database is missing (Windows without the tzdata
+    package). The stand-ins cover the zones the tests use; both have had no DST since 2016."""
+    from datetime import timedelta, timezone
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception:
+        fixed = {"UTC": timezone.utc, "Europe/Istanbul": timezone(timedelta(hours=3), "Europe/Istanbul")}
+        if name in fixed:
+            return fixed[name]
+        raise
+

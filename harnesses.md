@@ -5,7 +5,7 @@ Part 2 headless notes per CLI (what `lanes run` does) · Part 3 orchestrating fr
 
 Syntax in Part 1 verified 2026-11-09 against codex 0.166.0, opencode 2.2.5, kimi 2.5.2, pi 1.5.0 +
 pi-subagents 0.86.0, Claude Code 2.1.319 and code.claude.com docs. Part 2 and 3 verified 2026-11-26 live
-against claude 2.1.332, codex 0.172.0, agy 1.5.18, cursor-agent 2026.11.22, pi 1.6.0, opencode 2.3.2.
+against claude 2.1.353, codex 0.177.4, agy 1.6.1, cursor-agent 2026.11.22, pi 1.6.0, opencode 2.3.2.
 Gemini CLI and Copilot sections are older and unverified since. Re-check after a major version bump:
 `lanes selftest` compares installed versions and required flags with `adapters.json`; grep a binary's
 strings or bundled docs rather than trusting this file.
@@ -206,3 +206,29 @@ probes takes 30-60 s and Codex's tool call gives up after 30 s unless told to wa
 
 **Claude Code, agy, Cursor, pi, OpenCode, Kimi, Qwen as orchestrator:** no sandbox caveat found. Call `lanes`
 through the shell tool; write lanes need the working directory to be a git repo with a commit.
+
+## Directory access (Windows-verified, codex 0.177, agy 1.5)
+
+- codex: `-s read-only` reads anywhere; `-s workspace-write` writes only the worktree plus `--add-dir DIR` (repeatable, passed from `lanes run --add-dir`). codex write workers cannot commit (`index.lock` is denied); `lanes run --commit` has lanes commit after a `done` job instead, with hooks off (`core.hooksPath` set to an empty dir, `--no-verify`), since a worker may have edited a hooks dir inside the worktree. After the worker, lanes runs git with the worktree's admin dir pinned (recorded when the worktree was made), so a worker that rewrites `<wt>/.git` cannot point it at a config of its own; a worktree holding a symlink or junction is not committed, and `lanes gc` removes links without following them. lanes grants no git metadata: a writable `.git` lets a worker change the config that the parent's `git status`/`git diff` then runs outside the sandbox, and the shared objects and refs touch every worktree. (codex also keeps a writable root named `.git` read-only.) The preamble tells write workers not to try.
+- codex `exec` refuses every approval request (`approval: on-request` in the user's config; stderr has `Rejected("approval request failed")` from `codex_core::tools::router`). lanes counts those lines and puts "sandbox refused N command(s)" on the status line, `done` included; the status itself is unchanged, because codex usually works around a refusal (44 of 119 real `done` write jobs had one, mostly `cargo test` wanting to write outside the sandbox). A write the sandbox simply denies, without an approval request, is an ordinary failed command to lanes (verified: `Set-Content` outside the worktree gives `PermissionDenied`, the job ends `done`); the worker says so in its answer. Give the worker the directory with `--add-dir` instead of asking it to escalate.
+- A per-lane build dir (`target/` inside each worktree) costs a full cold build per lane (5-10 min and several GB for a large Rust workspace). A shared one goes through `--add-dir` (e.g. `CARGO_TARGET_DIR` on another drive; two lanes building at once then wait on cargo's lock). `lanes gc` removes merged worktrees together with their build dirs.
+- agy: reads only its working directory unless `--add-dir DIR` (repeatable) is given. In write modes agy makes such a dir an editable workspace extension, so lanes passes `--add-dir` in read mode only and ignores it (with a note) in write modes. `lanes run` warns when an agy prompt names absolute paths outside the cwd and the `--add-dir` dirs.
+- agy rejects `--effort` for `gemini-pro-orchestrator-argon` (listed in the adapter's `no_effort_models`) and for the value `default`; lanes leaves the flag out for those.
+- `rg` may be missing; the preamble then names the platform's alternatives.
+
+## Process control (measurements, games, benchmarks)
+
+Each job records its CLI's pid in `<cache>/jobs/<job>/pid`. `lanes ps` lists running lanes with their whole process
+tree (test binaries, MCP servers the CLI started) and CPU seconds. `lanes pause [id...]` freezes those trees
+(Windows `NtSuspendProcess`, POSIX `SIGSTOP`) and `lanes unpause` thaws them; `lanes quiesce` / `unquiesce` do it for
+every lane. The lanes wrapper itself is not frozen: it keeps the timeout clock, which stops while the job is paused.
+`--priority below-normal` (or `"priority": "below-normal"` in config.json) starts the CLI at lower priority; its
+children inherit it. When the CLI exits, Windows ends whatever it left running (kill-on-close job object). POSIX does
+not: killing the CLI's process group after it was reaped can hit a stranger that reused the id (under WSL that killed
+the clock sync), so a helper that daemonized away from the group can outlive the job.
+
+## Starting lanes from Claude Code
+
+Use the Bash tool with `run_in_background: true` and `lanes run ...` without `--bg`; the harness then reports the
+end of the job. A shell `&` or `--bg` detaches it: nothing will notify you, so `lanes wait <id>` is required, and
+polling `out.txt` in a sleep loop wastes turns.

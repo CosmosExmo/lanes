@@ -7,13 +7,13 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
-from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from lanelib import discover, pick
 from lanelib.discover import Pool
 from lanelib.pick import Request
+from _platform import zone  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
@@ -172,7 +172,7 @@ class PickCase(unittest.TestCase):
         with mock.patch.dict(os.environ, env):
             for k in ADAPTERS["claude"]["env_strip"]:
                 os.environ.pop(k, None)
-            now = datetime(2026, 11, 26, 14, 0, tzinfo=ZoneInfo("Europe/Istanbul")).timestamp()
+            now = datetime(2026, 11, 26, 14, 0, tzinfo=zone("Europe/Istanbul")).timestamp()
             inv = discover.discover(ADAPTERS, CFG, False, False, now)
         pools = {k: Pool.from_dict(v) for k, v in inv["pools"].items()}
         caps = json.loads((ROOT / "capabilities.json").read_text())
