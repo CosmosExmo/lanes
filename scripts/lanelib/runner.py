@@ -419,8 +419,12 @@ def _commit_message(m, answer):
     """--commit-message, else the answer's first prose line (markdown marks stripped, <= 72 chars)."""
     if isinstance(m.get("commit"), str) and m["commit"].strip():
         return m["commit"].strip()
+    fence = False
     for line in answer.splitlines():
-        t = re.sub(r"^[#>*\-\s`]+|[*`]+", "", line).strip()
+        if line.lstrip().startswith(("```", "~~~")):  # skip code blocks (an OUTPUT json block, a diff)
+            fence = not fence
+            continue
+        t = "" if fence else re.sub(r"^[#>*\-\s`]+|[*`]+", "", line).strip()
         if len(t) > 3:
             subject = t if len(t) <= 72 else t[:69].rstrip() + "..."
             break
