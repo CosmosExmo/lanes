@@ -96,11 +96,3 @@ def zone(name: str):
             return fixed[name]
         raise
 
-
-def has_tzdata() -> bool:
-    try:
-        from zoneinfo import ZoneInfo
-        ZoneInfo("Europe/Istanbul")
-        return True
-    except Exception:
-        return False
