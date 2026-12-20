@@ -631,7 +631,11 @@ class AddDirTests(RunnerCase):
         (cache / "worktrees").mkdir(parents=True, exist_ok=True)
         for bad in (cache, cache / "worktrees", cache.parent, runner.ROOT, runner.ROOT / "scripts", runner.ROOT.parent):
             msg = self.die(2, lane=CODEX, add_dirs=[str(bad)])
-            self.assertIn("lanes cache" if bad in (cache, cache / "worktrees", cache.parent) else "lanes install", msg)
+            # the cache is checked first, so a dir that holds both (the install's parent when the checkout and the
+            # test's temp dir share /tmp) names the cache
+            c, b = cache.resolve(), Path(bad).resolve()
+            hits_cache = b == c or c in b.parents or b in c.parents
+            self.assertIn("lanes cache" if hits_cache else "lanes install", msg)
 
     def test_drive_relative_add_dir_is_refused_on_windows(self):
         with mock.patch.object(runner.compat, "WINDOWS", True):
