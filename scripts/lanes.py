@@ -179,6 +179,8 @@ def status_line(m):
         line += f" worktree={m['lane']}"
     if m.get("committed"):
         line += f" committed={m['committed'][:12]}"
+    if m.get("status") == "done" and m.get("note"):  # verdict() prints notes only for failures
+        line += f"  note: {m['note']}"
     g = m.get("git") or {}
     if g.get("head"):
         line += f" branch={g.get('branch')} base={str(g.get('base'))[:12]} head={g['head'][:12]} ahead={g.get('ahead')}"

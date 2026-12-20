@@ -16,10 +16,10 @@ Fixes from real use on Windows (Claude Code lead, codex write lanes, agy reviews
   committed; a nested repository is not committed as a gitlink.
 
 ### Results that say what happened
-- A codex write job whose commands the sandbox refused (`codex exec` rejects every approval request) is `partial` or
-  `failed`, never `done`; read jobs get a note. A plain access-denied the worker did not escalate stays an ordinary
-  failed command.
-- A model the CLI does not know is `failed` ("model not found", hint `lanes discover --refresh`); codex exits 0 there.
+- When the codex sandbox refused commands (`codex exec` rejects every approval request), the status line says
+  "sandbox refused N command(s)", `done` included. It is a warning, not a verdict: codex usually works around a refusal
+  (44 of 119 real `done` write jobs had one). A plain access-denied the worker did not escalate is not counted.
+- A model the CLI does not know is `failed` ("model not found", hint `lanes discover --refresh`) instead of a bare exit code or "empty answer".
   A model that rejects `--effort` is re-run once without it. Both only count when the run gave no answer or failed.
 - Non-`done` lines name the reason: `timeout after N s` (paused time not counted), `exit code N`, `killed or died`,
   `commit failed: ...`. `--timeout` defaults to config `timeouts` (`"codex:write"`, `"codex"`, `"write"`), else 1800 s.

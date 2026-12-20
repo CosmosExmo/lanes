@@ -391,6 +391,12 @@ class WorktreeCase(unittest.TestCase):
 
         with mock.patch.object(compat, "wait", side_effect=backdated_new_lock):
             result = worktrees.run(wt, "status", gitdir=gitdir, timeout=0.25)
+        self.assertEqual((result.returncode, result.stderr), (124, "timeout"))  # a read never takes the lock:
+        self.assertTrue(lock.exists())  # one that appeared meanwhile belongs to someone else's git
+        lock.unlink()
+
+        with mock.patch.object(compat, "wait", side_effect=backdated_new_lock):
+            result = worktrees.run(wt, "add", "-A", gitdir=gitdir, timeout=0.25)
         self.assertEqual((result.returncode, result.stderr), (124, "timeout; removed index.lock"))
         self.assertFalse(lock.exists())
 
@@ -572,7 +578,7 @@ class WorktreeCase(unittest.TestCase):
             return original_git(repo, *args, **kwargs)
 
         with mock.patch.object(worktrees, "_invoke", side_effect=leave_registered):
-            worktrees._remove(self.repo, self.worktrees, wt)
+            worktrees._remove(self.repo, self.worktrees, wt, str(gitdir))
         self.assertFalse(wt.exists())
         self.assertFalse(gitdir.exists())
 
@@ -668,3 +674,44 @@ if __name__ == "__main__":
         self.assertEqual(row["action"], "kept")
         self.assertIn("populated submodule", row["error"])
         self.assertTrue((sub / "a").exists())
+
+    # ---- final review: gc only deletes work that is provably elsewhere
+
+    def test_gc_does_not_take_a_whitespace_variant_for_the_lane_change(self):
+        wt = self.lane("ws")
+        self.save(wt, "v.py", "x = 'a b'\n")
+        (self.repo / "v.py").write_text("x = 'ab'\n", encoding="utf-8")  # git cherry would call these equal
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-qm", "independent change")
+        row, = worktrees.gc(self.cache, [self.pinned_job(wt)])
+        self.assertEqual(row["action"], "kept")
+        self.assertTrue(wt.exists())
+
+    def test_gc_detects_a_squash_merge(self):
+        wt = self.lane("squashed")
+        self.save(wt, "a.txt", "one\n")
+        self.save(wt, "b.txt", "two\n")
+        self.git(self.repo, "merge", "-q", "--squash", f"lanes/{wt.name}")
+        self.git(self.repo, "commit", "-qm", "squash")
+        row, = worktrees.gc(self.cache, [self.pinned_job(wt)])
+        self.assertEqual((row["action"], row["outcome"]), ("removed:merged", "used"))
+
+    def test_gc_unmerged_keeps_uncommitted_work(self):
+        wt = self.lane("dirty-unmerged")
+        (wt / "draft.txt").write_text("only copy", encoding="utf-8")
+        row, = worktrees.gc(self.cache, [self.pinned_job(wt)], unmerged=True)
+        self.assertEqual(row["action"], "kept")
+        self.assertIn("uncommitted", row["error"])
+        self.assertTrue((wt / "draft.txt").exists())
+
+    def test_gc_keeps_a_nested_repository_in_an_ignored_dir(self):
+        wt = self.lane("nested-ignored")
+        self.save(wt, ".gitignore", "vendor/\n")
+        self.git(self.repo, "merge", "-q", "--no-edit", f"lanes/{wt.name}")
+        nested = wt / "vendor" / "lib"
+        nested.mkdir(parents=True)
+        self.git(nested, "init", "-q")
+        row, = worktrees.gc(self.cache, [self.pinned_job(wt)])
+        self.assertEqual(row["action"], "kept")
+        self.assertIn("nested git repository", row["error"])
+        self.assertTrue(nested.exists())

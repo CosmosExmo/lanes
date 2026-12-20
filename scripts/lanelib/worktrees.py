@@ -15,6 +15,7 @@ _WRITE_TIMEOUT = 300
 _REPO_ENV = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE",
              "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX"}
 _PATHSPEC_ENV = {"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"}
+_LOCKING = ("add", "commit", "merge", "update-index", "reset")  # commands lanes runs that take index.lock
 _IDENTITY_ERROR = "no git identity (set user.name/user.email)"
 
 
@@ -48,7 +49,7 @@ def _invoke(checkout, *args, gitdir=None, timeout=_TIMEOUT, input_data=None):
                 if input_data is not None:
                     source.write(input_data)
                     source.seek(0)
-                if gitdir is not None:
+                if gitdir is not None and args and args[0] in _LOCKING:  # reads run with GIT_OPTIONAL_LOCKS=0
                     lock = Path(gitdir) / "index.lock"
                     try:
                         lock.lstat()
@@ -388,14 +389,37 @@ def _merged(wt_branch, target, repo):
         return True
     if ancestor.returncode != 1:
         raise OSError(_error(ancestor))
-    cherry = _output(_invoke(repo, "cherry", dest, head))
-    return not any(line.startswith("+") for line in cherry.splitlines())
+    return _landed(head, dest, repo)
+
+
+def _landed(head, dest, repo):
+    """True when every file the lane changed since the merge base is byte-identical (same blob and mode) in the
+    target, or deleted there too: the lane's work is in the target even if it came by squash or cherry-pick.
+    `git cherry` is not used: its patch ids ignore whitespace, so a different change could pass for the same one."""
+    base = _output(_invoke(repo, "merge-base", head, dest)).strip()
+    fields = _output(_invoke(repo, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, head)).split("\0")
+    changes = {}
+    for header, path in zip(fields[::2], fields[1::2]):
+        if not header.startswith(":"):
+            raise OSError("unexpected git diff --raw output")
+        _, new_mode, _, new_oid, status = header[1:].split()
+        changes[path] = (status[:1], new_mode, new_oid)
+    if not changes:
+        return False  # nothing to have landed
+    tree = {}
+    for record in filter(None, _output(_invoke(repo, "ls-tree", "-r", "-z", "--full-tree", dest)).split("\0")):
+        meta, path = record.split("\t", 1)
+        mode, _, oid = meta.split()
+        tree[path] = (mode, oid)
+    for path, (status, mode, oid) in changes.items():
+        if (path in tree) if status == "D" else tree.get(path) != (mode, oid):
+            return False
+    return True
 
 
 def merged(wt_branch, target, repo):
-    """Detect ancestry or cherry-pick equivalence, excluding branches still at their creation tip.
-
-    A squash of several commits is not detected. An unreadable branch or target returns False.
+    """Merged by ancestry, or every file the lane changed is identical in the target (squash merges count while
+    the target has not changed those files again). A branch still at its creation tip, or unreadable, is not merged.
     """
     try:
         return _merged(wt_branch, target, repo)
@@ -470,7 +494,7 @@ def _delete_tree(wt):
             path.unlink()
 
 
-def _remove(repo, root, wt):
+def _remove(repo, root, wt, gitdir=None):
     if wt.parent != root or compat.is_link(wt) or wt.resolve() != wt:
         raise OSError("worktree path changed before removal")
     for entry, linked in _walk(wt, prepare=_make_writable):
@@ -495,17 +519,31 @@ def _remove(repo, root, wt):
         _delete_tree(wt)
     if retry:
         _output(_invoke(repo, "worktree", "remove", "--force", str(wt)))
-    _output(_invoke(repo, "worktree", "prune"))
+    _drop_registration(repo, wt, gitdir)
 
 
-def _populated_submodules(wt, gitdir):
-    """Indexed gitlinks with a checkout inside; without a readable index, any nested `.git` (links not followed)."""
+def _drop_registration(repo, wt, gitdir):
+    """Delete this lane's own admin dir if git left it behind. Never `git worktree prune`: that would also drop
+    the registration of any other worktree that is merely offline (an unplugged drive)."""
+    if not gitdir:
+        return
+    admin = Path(gitdir)
+    common = _canonical(Path(_output(_invoke(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")).strip()))
+    if not admin.exists() or _canonical(admin).parent != common / "worktrees" or compat.is_link(admin):
+        return
     try:
-        return [path for path, (mode, _) in _index_entries(wt, gitdir).items()
-                if mode == "160000" and (wt / path / ".git").exists()]
+        points = _canonical(_linked_path(admin / "gitdir"))
     except OSError:
-        return [entry.relative_to(wt).as_posix() for entry, linked in _walk(wt, skip_git=True)
-                if not linked and entry.name == ".git"]
+        return
+    if points == _canonical(wt) / ".git":
+        _delete_tree(admin)
+
+
+def _nested_repos(wt):
+    """Every `.git` below the worktree root (populated submodules, clones, `git init` in an ignored dir), found
+    without following links: lanes' git ignores them, so their work would be invisible to the dirty check."""
+    return [entry.relative_to(wt).as_posix() for entry, linked in _walk(wt, skip_git=True)
+            if not linked and entry.name == ".git"]
 
 
 def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
@@ -551,27 +589,29 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
                 raise OSError("worktree has no checked-out branch")
             row["branch"] = branch.removeprefix("refs/heads/")
             # merged into the branch of the checkout the lead ran lanes from (recorded `repo`), else the main checkout's
-            lead = _registration(repo, entries) if repo else {}
+            lead = _registration(repo, entries) if repo and _canonical(repo) != _canonical(wt) else {}
             dest = (lead.get("branch") or main.get("branch")) if target is None else target
             if not dest:
                 raise OSError("main worktree has no current branch; supply a target")
+            if dest.removeprefix("refs/heads/") == row["branch"]:
+                raise OSError("the target is the lane's own branch; pass --target")
             landed = _merged(branch, dest, repo)
             if not landed and not unmerged:
                 continue
-            if landed:
-                dirty = info(wt, gitdir=gitdir)["dirty_files"]
-                if dirty is None:
-                    raise OSError("could not verify the merged worktree is clean; kept")
-                if dirty:
-                    raise OSError("merged, but the worktree has uncommitted changes; kept")
+            dirty = info(wt, gitdir=gitdir)["dirty_files"]  # --unmerged too: uncommitted work is never removed
+            leftover = dirty is None and gitdir and not Path(gitdir).exists()  # a removal git left half done
+            if dirty is None and not leftover:
+                raise OSError("could not verify the worktree is clean; kept")
+            if dirty:
+                raise OSError("the worktree has uncommitted changes; kept (commit or discard them first)")
             if "locked" in entry:
                 raise OSError("worktree is locked")
             # lanes' git ignores submodules, so work inside a populated one is invisible to the dirty check
-            populated = _populated_submodules(wt, gitdir)
-            if populated:
-                raise OSError(f"has a populated submodule ({populated[0]}); remove it by hand; kept")
+            nested = _nested_repos(wt)
+            if nested:
+                raise OSError(f"holds a nested git repository ({nested[0]}); remove it by hand; kept")
             if not dry_run:
-                _remove(repo, root, wt)
+                _remove(repo, root, wt, gitdir)
             row["action"], row["outcome"] = ("removed:merged", "used") if landed else ("removed:unmerged", "wasted")
             if not dry_run:
                 _output(_invoke(repo, "branch", "-D", "--", row["branch"]))

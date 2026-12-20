@@ -328,6 +328,7 @@ def _on_term(*_):
 
 def _spawn(spec, m, env, timeout_s):
     jd = _jobs() / m["job"]
+    m.pop("state_error", None)  # belongs to one attempt; an effort retry starts clean
     fds = [os.open(jd / n, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600) for n in ("stdout.txt", "stderr.txt")]
     try:
         old = signal.signal(signal.SIGTERM, _on_term)  # SIGTERM to lanes behaves like Ctrl-C
@@ -502,16 +503,17 @@ def _execute(m):
         notes.append("tools denied: " + ", ".join(denied))
     refused = results.sandbox_denials(a, stderr)  # codex exec rejects every approval request it would need
     if refused:
-        notes.append(f"sandbox refused {refused} command(s); the task may be incomplete")
+        notes.append(f"sandbox refused {refused} command(s); check the answer says the task was done")
     missing = results.model_missing(a, _cli_error(a, rc, answer, stdout, stderr))
     if missing:
         notes.append(f"{m['model']} is not available to {m['cli']}; run `lanes discover --refresh`")
     empty = bool(a.get("answer_field")) and not answer.strip()  # exit 0 without an answer is not a success
     if empty:
         notes.append("empty answer")
-    # agy ends its turn at the first denied tool; codex goes on after a refused command, so for codex a refusal
-    # only matters where it can leave work undone: a write job (`partial`, never `done`)
-    cut = bool(denied) or bool(refused and m["worktree"])
+    # agy ends its turn at the first denied tool, so its answer is cut short. codex goes on after a refused command
+    # and usually finds another way (in 119 real write jobs, 44 had refusals, mostly `cargo test` asking to write
+    # outside the sandbox), so for codex a refusal is a warning on the status line, not a verdict.
+    cut = bool(denied)
     if m["worktree"] and m.get("gitdir") and not _git_link_intact(m):  # before any other verdict, limit included
         notes.append("the worker changed or removed the worktree's .git; review it by hand before using it")
         m["note"] = "; ".join(notes)
@@ -520,7 +522,7 @@ def _execute(m):
     if fail == "limit":
         status = "limit"
         _mark_exhausted(m["pool"])
-    elif missing:  # codex exits 0 here with no answer
+    elif missing:  # without this it reads as a generic failure (codex: exit 1) or an empty answer
         status, fail = "failed", "model not found"
     elif m["worktree"]:  # a write job is judged by what changed in its worktree, not by the exit code
         try:

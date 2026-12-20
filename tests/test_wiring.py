@@ -68,15 +68,15 @@ class WiringTests(RunnerCase):
         self.assertIn(sentence, runner.preamble(write=True))
         self.assertNotIn(sentence, runner.preamble(write=False))
 
-    def test_codex_sandbox_refusal_with_edits_is_partial(self):
+    def test_codex_sandbox_refusal_with_edits_is_done_with_a_note(self):
         meta = self.codex_refusal(edits=True)
-        self.assertEqual((meta["status"], meta["rc"]), ("partial", 0))
+        self.assertEqual((meta["status"], meta["rc"]), ("done", 0))
         self.assertEqual((Path(meta["worktree"]) / "a.txt").read_text(), "edited")
         self.assertIn("sandbox refused 1 command", meta["note"])
 
-    def test_codex_sandbox_refusal_without_edits_is_failed(self):
+    def test_codex_sandbox_refusal_without_edits_is_no_changes(self):
         meta = self.codex_refusal(edits=False)
-        self.assertEqual((meta["status"], meta["rc"]), ("failed", 0))
+        self.assertEqual((meta["status"], meta["rc"]), ("no_changes", 0))
         self.assertEqual((Path(meta["worktree"]) / "a.txt").read_text(), "a")
         self.assertIn("sandbox refused 1 command", meta["note"])
 

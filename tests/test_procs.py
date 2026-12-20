@@ -72,6 +72,8 @@ class ProcessCase(unittest.TestCase):
     def test_tree_real_parent_and_child(self):
         with self.counter_tree() as (root, child, _):
             rows = procs.tree(root)
+            # Windows may add helpers such as conhost.exe to the tree: check the two processes we started
+            rows = [row for row in rows if row["pid"] in (root, child)]
             self.assertEqual([row["pid"] for row in rows], [root, child])
             self.assertEqual([row["ppid"] for row in rows], [os.getpid(), root])
             for row in rows:
