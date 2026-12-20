@@ -322,8 +322,13 @@ def cmd_gc(args):
     runner.refuse_nested()
     metas = _all_metas()
     if args.ids:  # only these worktrees (the first job's id, as `run`/`wait` print it in worktree=...)
-        wanted = {runner._jid(i) for i in args.ids}
-        metas = [m for m in metas if m.get("worktree") and Path(m["worktree"]).name in wanted]
+        fold = (lambda x: x.casefold()) if os.name == "nt" or sys.platform == "darwin" else (lambda x: x)
+        wanted = {fold(runner._jid(i)) for i in args.ids}
+        named = [m for m in metas if isinstance(m.get("worktree"), str) and fold(Path(m["worktree"]).name) in wanted]
+        # every job that shares a named worktree comes along, so a running resume keeps it
+        paths = {fold(str(Path(m["worktree"]).resolve())) for m in named}
+        metas = [m for m in metas if isinstance(m.get("worktree"), str)
+                 and fold(str(Path(m["worktree"]).resolve())) in paths]
     acts = worktrees.gc(state.CACHE_DIR(), metas, target=args.target, unmerged=args.unmerged,
                         dry_run=args.dry_run)
     marked = 0

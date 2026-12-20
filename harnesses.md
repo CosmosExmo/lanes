@@ -223,7 +223,9 @@ tree (test binaries, MCP servers the CLI started) and CPU seconds. `lanes pause 
 (Windows `NtSuspendProcess`, POSIX `SIGSTOP`) and `lanes unpause` thaws them; `lanes quiesce` / `unquiesce` do it for
 every lane. The lanes wrapper itself is not frozen: it keeps the timeout clock, which stops while the job is paused.
 `--priority below-normal` (or `"priority": "below-normal"` in config.json) starts the CLI at lower priority; its
-children inherit it.
+children inherit it. When the CLI exits, Windows ends whatever it left running (kill-on-close job object). POSIX does
+not: killing the CLI's process group after it was reaped can hit a stranger that reused the id (under WSL that killed
+the clock sync), so a helper that daemonized away from the group can outlive the job.
 
 ## Starting lanes from Claude Code
 

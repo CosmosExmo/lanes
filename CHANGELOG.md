@@ -37,9 +37,17 @@ Fixes from real use on Windows (Claude Code lead, codex write lanes, agy reviews
 - `--priority below-normal` (or `"priority"` in config.json) starts the CLI and its children at lower CPU priority.
 
 ### Worktree lifecycle
-- `lanes gc [--unmerged] [--dry-run]` removes lane worktrees whose branch is merged into the lead's branch (and
-  marks their unmarked jobs `used`; `--unmerged` removes the rest and marks them `wasted`). Dirty or running worktrees
-  are kept. Links inside are removed without being followed. Squash merges of several commits are not detected (kept).
+- `lanes gc [ID...] [--unmerged] [--dry-run]` removes lane worktrees whose branch is merged into the lead's branch
+  (and marks their unmarked jobs `used`; `--unmerged` removes clean unmerged ones and marks them `wasted`). Running
+  worktrees are kept. Links inside are removed without being followed.
+- gc removes a worktree only when its work is provably elsewhere: merged by ancestry, or every file the lane changed is
+  identical in the target (squash merges count). It keeps worktrees that are dirty, detached, not verifiable, hold a
+  nested or bare repository, a staged submodule pointer or files in an uninitialized submodule dir, and it never runs
+  `git worktree remove` or `prune` (git would follow the worker-writable `.git` file / touch other worktrees).
+  `lanes gc ID...` limits it to named worktrees; the cache is shared, so name them with `--unmerged`.
+- Known limits: gc does not lock against a `lanes run --resume` started in the same worktree while it runs, and a
+  process that renames directories inside the worktree during gc could race the link checks. On POSIX a worker helper
+  that left the CLI's process group can outlive the job (on Windows the job object ends it).
 - `lanes sync <worktree id> [--onto REF]` merges the lead's branch into a lane worktree; conflicts are aborted and listed.
 - `lanes ledger` points at `gc` when jobs are unmarked.
 

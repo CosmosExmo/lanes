@@ -435,10 +435,13 @@ def merged(wt_branch, target, repo):
     the target has not changed those files again). A branch still at its creation tip, or unreadable, is not merged.
     """
     try:
-        if (Path(repo) / "HEAD").is_file():
+        if not (Path(repo) / ".git").exists() and (Path(repo) / "HEAD").is_file():
             common = Path(repo)  # already a git dir
-        else:  # a trusted checkout, main or linked
+        else:  # a trusted checkout, main or linked (it may track a file named HEAD)
             common = Path(_output(_invoke(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")).strip())
+        if not target.startswith("refs/"):  # branch first, so a tag with the same name cannot shadow it
+            target = next((r for r in (f"refs/heads/{target}", f"refs/tags/{target}")
+                           if not _rgit(common, "show-ref", "--verify", "--quiet", r).returncode), target)
         return _merged(wt_branch, target, common)
     except (OSError, ValueError):
         return False
@@ -489,7 +492,11 @@ def _registration(wt, entries):
 
 
 def _make_writable(path):
-    mode = path.lstat().st_mode
+    st = path.lstat()
+    mode = st.st_mode
+    if not stat.S_ISDIR(mode) and st.st_nlink > 1 and not mode & stat.S_IWRITE:
+        # a hard link to a read-only file elsewhere: clearing the attribute would change that file too
+        raise OSError(f"{path.name} is a read-only file with other hard links; remove the worktree by hand")
     required = stat.S_IRWXU if stat.S_ISDIR(mode) else 0
     if compat.WINDOWS:
         required = stat.S_IWRITE
@@ -565,9 +572,8 @@ def _nested_repos(wt):
         name = entry.name.casefold() if compat.WINDOWS or sys.platform == "darwin" else entry.name
         if name == ".git":  # a link named .git counts too; Windows and macOS find `.GIT` as well
             found.append(entry.relative_to(wt).as_posix())
-        elif not linked and kind(entry) == "dir" and kind(entry / "HEAD") == "file" \
-                and kind(entry / "objects") == "dir" and kind(entry / "refs") == "dir":
-            found.append(entry.relative_to(wt).as_posix())
+        elif not linked and kind(entry) == "dir" and all(os.path.lexists(entry / m) for m in ("HEAD", "objects", "refs")):
+            found.append(entry.relative_to(wt).as_posix())  # markers may be links: their presence is enough
     return found
 
 
@@ -626,9 +632,14 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
             candidates = [dest] if dest.startswith("refs/") else [f"refs/heads/{dest}", f"refs/tags/{dest}"]
             dest_ref = next((r for r in candidates if r.startswith(("refs/heads/", "refs/tags/"))
                              and not _rgit(common, "show-ref", "--verify", "--quiet", r).returncode), None)
-            if dest_ref is None or dest_ref == f"refs/heads/{row['branch']}":
+            fold = (lambda x: x.casefold()) if compat.WINDOWS or sys.platform == "darwin" else (lambda x: x)  # NTFS/APFS refs
+            if dest_ref is None or fold(dest_ref) == fold(f"refs/heads/{row['branch']}"):
                 raise OSError(f"target {dest!r} is not a branch or tag other than the lane's own; pass --target REF")
-            landed = _merged(branch, dest_ref, common)
+            base = next((j.get("base") for j in group if j.get("base")), None)
+            if base and _rev(common, full, gitdir=str(common)) == base:
+                landed = False  # still at the commit it was made from (a repo without reflogs cannot tell us)
+            else:
+                landed = _merged(branch, dest_ref, common)
             if not landed and not unmerged:
                 continue
             dirty = info(wt, gitdir=gitdir)["dirty_files"]  # --unmerged too: uncommitted work is never removed
@@ -642,6 +653,10 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
             index_links = {k: v for k, v in _index_entries(wt, gitdir).items() if v[0] == "160000"}
             if head_links != index_links:  # status ignores submodules, so a staged pointer change hides there
                 raise OSError("a submodule pointer change is staged but not committed; kept")
+            for path in head_links:  # an uninitialized submodule dir is invisible to status: files there are drafts
+                sub = wt / path
+                if compat.is_link(sub) or (os.path.lexists(sub) and (not sub.is_dir() or any(sub.iterdir()))):
+                    raise OSError(f"files in submodule path {path} that git does not track here; kept")
             # lanes' git ignores submodules, so work inside a populated one is invisible to the dirty check
             nested = _nested_repos(wt)
             if nested:
