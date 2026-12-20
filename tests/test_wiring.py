@@ -189,7 +189,7 @@ class WiringTests(RunnerCase):
         self.assertTrue(meta["reason"].startswith("timeout after"), meta["reason"])
         pid = int(self.job_file(jid, "pid").read_text())
         self.assertGreater(pid, 0)
-        self.assertEqual(pid, meta["pgid"])
+        self.assertIsNone(meta["pgid"])  # cleared once the CLI exited, so pause cannot hit a reused pid
 
     def test_wait_unpaused_waits_through_pause_and_extends_deadline(self):
         process = mock.Mock(args=["stub"])
@@ -275,3 +275,50 @@ class WiringTests(RunnerCase):
                                       "--from", "none")
         self.assertIn("Review diversity is gone. chatgpt wrote the diff", stderr)
         self.assertNotIn("Review diversity is gone", stdout)
+
+    # ---- findings from the 2.5.0 cross-provider reviews
+
+    def test_answer_quoting_cli_error_patterns_is_not_a_failure(self):
+        # a lane that reviews lanes itself quotes adapters.json: rc 0 with an answer is never "model not found"
+        self.inv(P("chatgpt", "codex"))
+        self.stub("codex", """
+            print("adapters.json lists 'model is not supported when using Codex' and"
+                  " '--effort is not supported for model'.")
+        """)
+        with mock.patch.object(runner.discover, "read_pool_windows", return_value=None):
+            meta = self.meta(self.start(CODEX))
+        self.assertEqual(meta["status"], "done")
+        self.assertNotIn("effort_retried", meta)
+
+    def test_codex_read_job_refusal_is_only_a_note(self):
+        self.inv(P("chatgpt", "codex"))
+        self.stub("codex", f"""
+            import sys
+            print("Here is the full review.")
+            print({SANDBOX_REFUSAL!r}, file=sys.stderr)
+        """)
+        with mock.patch.object(runner.discover, "read_pool_windows", return_value=None):
+            meta = self.meta(self.start(CODEX))
+        self.assertEqual(meta["status"], "done")
+        self.assertIn("sandbox refused 1 command", meta["note"])
+
+    def test_commit_failure_makes_the_job_partial(self):
+        self.stub_write_answer("Edited a.txt")
+        err = {"committed": None, "error": "no git identity (set user.name/user.email)", "files": 1}
+        with mock.patch.object(runner.worktrees, "commit", return_value=err):
+            meta = self.meta(self.start(mode="write", cwd=self.repo_with_identity(), worktree=True, commit=True))
+        self.assertEqual(meta["status"], "partial")
+        self.assertIn("commit failed: no git identity", meta["reason"])
+
+    def test_worker_that_rewrites_dot_git_fails_the_job(self):
+        self.stub("kimi", """
+            from pathlib import Path
+            Path("a.txt").write_text("edited")
+            Path(".git").unlink()  # Windows marks .git hidden, and a hidden file cannot be opened for "w"
+            Path(".git").write_text("gitdir: ./fake")
+            print("done")
+        """)
+        meta = self.meta(self.start(mode="write", cwd=self.repo(), worktree=True))
+        self.assertEqual((meta["status"], meta["failure"]), ("failed", "git status failed"))
+        self.assertIn("changed or removed the worktree's .git", meta["note"])
+        self.assertTrue(meta["gitdir"])

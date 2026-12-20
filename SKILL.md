@@ -135,8 +135,9 @@ Exit codes: 0 ok, 2 usage/environment or wait timeout, 3 nested, 4 approval need
 would cross an overage pool's plan limit), 6 job failed, limit, partial or no_changes. An exit-0 run with an empty
 answer is `failed` ("empty answer"). So is an agy run that lists `denied_actions`: headless agy ends the turn at
 the first tool it had to ask for, so the answer is only what came before ("cut short: tools denied"; the tools are
-named in the job's `note`). A codex job whose shell commands the sandbox refused is never `done`: `partial` when it
-changed files, else `failed`, with "sandbox refused N command(s)" in the note. A model the CLI does not know is
+named in the job's `note`). A codex write job whose shell commands the sandbox refused (an approval request `codex exec` rejected) is never
+`done`: `partial` when it changed files, else `failed`, with "sandbox refused N command(s)" in the note; a read job
+only gets the note. A plain "access denied" the worker did not escalate looks like any failed command: read the answer. A model the CLI does not know is
 `failed` ("model not found": run `lanes discover --refresh`), and a model that rejects `--effort` is retried once
 without it. A non-`done` line names the reason (`timeout after N s`, `exit code N`, `killed or died`).
 

@@ -33,7 +33,7 @@ if os.name == "nt" and not sys.flags.utf8_mode and __name__ == "__main__" and no
 
 os.environ.pop("LANES_UTF8_REEXEC", None)  # only this process skips the re-exec, not the agents it starts
 
-from lanelib import discover, pick, procs, results, runner, selftest, state, worktrees  # noqa: E402
+from lanelib import compat, discover, pick, procs, results, runner, selftest, state, worktrees  # noqa: E402
 
 
 def out(text):
@@ -152,6 +152,8 @@ def cmd_run(args):
     timeout = results.resolve_timeout(cfg, args.cli, kind, args.timeout)
     commit = args.commit_message or args.commit or (bool(cfg.get("commit")) and args.mode != "read") or None
     priority = args.priority or cfg.get("priority") or None
+    if priority not in (None, "below-normal"):
+        runner._die(2, f"config priority must be \"below-normal\" or unset, not {priority!r}")
     jid = runner.start_job(lane, args.mode, args.prompt_file, cwd=os.getcwd(), worktree=args.worktree,
                            resume=args.resume, bg=args.bg, allow_spend=args.allow_spend,
                            timeout_s=timeout, meta={"tier": args.tier, "kind": args.kind, "task": args.task},
@@ -237,7 +239,9 @@ def _jobs_dir():
 
 
 def _running(job_id=None):
-    """Running jobs (wrapper alive), or the one named; an unknown or finished id is a usage error."""
+    """Running jobs (wrapper alive), or the one named; an unknown or finished id is a usage error.
+    Refused inside a lane: a worker must not freeze or list its own or other lanes' processes."""
+    runner.refuse_nested()
     jobs = procs.running_jobs(_jobs_dir())
     if job_id is None:
         return jobs
@@ -304,7 +308,7 @@ def _all_metas():
     ms = []
     for f in sorted(_jobs_dir().glob("*/meta.json")):
         try:
-            ms.append(runner._reap(json.loads(f.read_text())))
+            ms.append(runner._reap(json.loads(compat.read_text(f))))
         except (OSError, ValueError, KeyError):
             continue
     return ms
@@ -313,6 +317,7 @@ def _all_metas():
 def cmd_gc(args):
     """Remove lane worktrees whose branch is merged (and, with --unmerged, the rest), and fill in the ledger
     outcome they imply where it is still unmarked: merged = used, removed unmerged = wasted."""
+    runner.refuse_nested()
     acts = worktrees.gc(state.CACHE_DIR(), _all_metas(), target=args.target, unmerged=args.unmerged,
                         dry_run=args.dry_run)
     marked = 0
@@ -335,16 +340,21 @@ def cmd_gc(args):
 def cmd_sync(args):
     """Merge a branch (default: what the main checkout has checked out) into a lane's worktree, e.g. after main
     moved while the lane ran. Conflicts are aborted and listed; nothing is left half-merged."""
+    runner.refuse_nested()
     wt = state.CACHE_DIR() / "worktrees" / runner._jid(args.id)
     if not wt.is_dir():
         runner._die(2, f"unknown worktree: {args.id}")
-    if any(m.get("status") == "running" and m.get("worktree") and Path(m["worktree"]) == wt for m in _all_metas()):
+    metas = [m for m in _all_metas() if m.get("worktree") and Path(m["worktree"]) == wt]
+    if any(m.get("status") == "running" for m in metas):
         runner._die(2, f"a job is still running in {args.id}")
+    first = next((m for m in metas if m.get("job") == args.id), metas[0] if metas else {})
+    untrusted = [d for m in metas for d in (m.get("add_dirs") or [])]
     try:
-        onto = args.onto or worktrees.main_branch(wt)
+        onto = args.onto or worktrees.main_branch(wt, gitdir=first.get("gitdir"), repo=first.get("repo"),
+                                                  untrusted=untrusted)
     except OSError as e:
         runner._die(2, f"lanes sync: {e}")
-    r = worktrees.sync(wt, onto)
+    r = worktrees.sync(wt, onto, gitdir=first.get("gitdir"), untrusted=untrusted)
     emit(args, r, [f"{args.id} synced, head {str(r.get('head'))[:12]}" if r.get("ok")
                    else f"{args.id} not synced: {r.get('error')}"
                    + (f" ({', '.join(r['conflicts'])})" if r.get("conflicts") else "")])

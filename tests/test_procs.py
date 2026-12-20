@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -95,14 +96,19 @@ class ProcessCase(unittest.TestCase):
             self.wait_for(lambda: counter.stat().st_size > stopped)
 
     def test_posix_tree_parses_times_and_names(self):
-        output = "9 1 1-02:03:04 /some tool\n10 9 03:04.50 child\nbad line\n11 1 00:00 outsider\n"
+        output = ("9 1 9 1-02:03:04 /some tool\n10 9 9 03:04.50 child\n"
+                  "bad line\n11 1 11 00:00 outsider\n12 1 9 00:02 orphan\n13 12 13 00:03 descendant\n")
         with mock.patch.object(compat, "WINDOWS", False), mock.patch.object(procs.subprocess, "run") as run:
             run.return_value.stdout = output
             self.assertEqual(procs.tree(9), [
                 dict(pid=9, ppid=1, name="/some tool", cpu_s=93784.0),
                 dict(pid=10, ppid=9, name="child", cpu_s=184.5),
+                dict(pid=12, ppid=1, name="orphan", cpu_s=2.0),
+                dict(pid=13, ppid=12, name="descendant", cpu_s=3.0),
             ])
-            self.assertEqual(run.call_args.args[0], ["ps", "-A", "-o", "pid=,ppid=,time=,comm="])
+            self.assertEqual(run.call_args.args[0], ["ps", "-A", "-o", "pid=,ppid=,pgid=,time=,comm="])
+            run.return_value.stdout = "\n".join(output.splitlines()[2:])
+            self.assertEqual([row["pid"] for row in procs.tree(9)], [12, 13])
             run.side_effect = OSError
             self.assertEqual(procs.tree(9), [])
 
@@ -146,10 +152,17 @@ class JobCase(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.job = Path(temp.name)
-        self.meta = {"status": "running", "pid": 11, "pgid": 22}
+        self.meta = {"status": "running", "pid": 11, "pgid": 22, "started": 90.0}
+        self.write_meta(self.meta)
+        times = mock.patch.object(procs, "_windows_times", return_value=((11_644_473_600 + 90) * 10_000_000, 0))
+        times.start()
+        self.addCleanup(times.stop)
+
+    def write_meta(self, meta):
+        (self.job / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
 
     def test_pause_and_resume_accounting(self):
-        initial = [dict(pid=pid) for pid in (22, 23, 11)]
+        initial = [dict(pid=22, ppid=11), dict(pid=23, ppid=22), dict(pid=11, ppid=1)]
         expanded = [*initial, dict(pid=24)]
         with (mock.patch.object(procs, "tree", side_effect=[initial, expanded, expanded, expanded]) as tree,
               mock.patch.object(procs, "suspend", side_effect=[[22], [24], [22, 23, 24]]) as suspend,
@@ -190,20 +203,130 @@ class JobCase(unittest.TestCase):
 
     def test_invalid_pause_metadata(self):
         for meta in ({"status": "done", "pgid": 22}, {"status": "running"},
-                     dict(self.meta, pgid=-1), dict(self.meta, pgid=11)):
+                     dict(self.meta, pgid=-1), dict(self.meta, pgid=11), dict(self.meta, pgid=[])):
+            self.write_meta(meta)
             with self.subTest(meta=meta), self.assertRaises(ValueError):
-                procs.pause_job(self.job, meta)
-        self.assertEqual(list(self.job.iterdir()), [])
+                procs.pause_job(self.job, self.meta)
+        self.assertFalse((self.job / "paused.json").exists())
+
+    def test_pause_rereads_meta_under_lock_and_checks_wrapper(self):
+        active = False
+
+        @contextlib.contextmanager
+        def lock(job_dir):
+            nonlocal active
+            self.assertEqual(job_dir, self.job)
+            self.write_meta(dict(self.meta, pgid=33))
+            active = True
+            yield
+            active = False
+
+        read = compat.read_text
+
+        def checked_read(path):
+            self.assertTrue(active)
+            return read(path)
+
+        for rows in ([], [dict(pid=33, ppid=12)]):
+            with (mock.patch.object(procs, "_pause_lock", side_effect=lock),
+                  mock.patch.object(compat, "read_text", side_effect=checked_read) as reads,
+                  mock.patch.object(procs, "tree", return_value=rows) as tree,
+                  mock.patch.object(procs, "suspend") as suspend,
+                  self.assertRaisesRegex(ValueError, "the job's CLI is gone")):
+                procs.pause_job(self.job, self.meta)
+            tree.assert_called_once_with(33)
+            reads.assert_called_once_with(self.job / "meta.json")
+            suspend.assert_not_called()
+        self.assertFalse((self.job / "paused.json").exists())
+
+    def test_pause_windows_rejects_reused_root_pid(self):
+        with (mock.patch.object(compat, "WINDOWS", True),
+              mock.patch.object(procs, "_pause_lock", return_value=contextlib.nullcontext()),
+              mock.patch.object(procs, "_own_ancestors", return_value=set()),
+              mock.patch.object(procs, "tree", return_value=[dict(pid=22, ppid=11)]),
+              mock.patch.object(procs, "suspend", return_value=[22]) as suspend):
+            for created in (None, (11_644_473_600 + 84) * 10_000_000):
+                with (mock.patch.object(procs, "_windows_times", return_value=(created, 0)),
+                      self.assertRaisesRegex(ValueError, "the job's CLI is gone")):
+                    procs.pause_job(self.job, self.meta)
+            suspend.assert_not_called()
+            with mock.patch.object(procs, "_windows_times", return_value=((11_644_473_600 + 85) * 10_000_000, 0)):
+                self.assertEqual(procs.pause_job(self.job, self.meta)["pids"], [22])
+
+    def test_pause_protects_self_and_ancestors_and_requires_a_suspension(self):
+        rows = [dict(pid=22, ppid=11), dict(pid=33, ppid=22), dict(pid=os.getpid(), ppid=44), dict(pid=44, ppid=55)]
+        snapshot = [(os.getpid(), 44, "self", 0), (44, 55, "ancestor", 0), (55, 0, "ancestor", 0)]
+        with (mock.patch.object(procs, "tree", return_value=rows),
+              mock.patch.object(procs, "_snapshot", return_value=snapshot),
+              mock.patch.object(procs, "suspend", return_value=[]) as suspend,
+              self.assertRaisesRegex(ValueError, "could not suspend")):
+            procs.pause_job(self.job, self.meta)
+        suspend.assert_called_once_with([22, 33])
+        self.assertFalse((self.job / "paused.json").exists())
 
     def test_pause_rolls_back_when_state_cannot_be_written(self):
-        with (mock.patch.object(procs, "tree", return_value=[dict(pid=22)]),
+        with (mock.patch.object(procs, "tree", return_value=[dict(pid=22, ppid=11)]),
               mock.patch.object(procs, "suspend", return_value=[22]),
               mock.patch.object(procs, "resume") as resume,
               mock.patch.object(compat, "replace", side_effect=PermissionError),
               self.assertRaises(PermissionError)):
             procs.pause_job(self.job, self.meta)
         resume.assert_called_once_with([22])
-        self.assertEqual([path.name for path in self.job.iterdir()], ["paused.lock"])
+        self.assertEqual(sorted(path.name for path in self.job.iterdir()), ["meta.json", "paused.lock"])
+
+    def test_resume_reads_state_only_after_lock_and_clear_stale_accounts_once(self):
+        marker = self.job / "paused.json"
+        total = self.job / "paused_total"
+        locked = False
+
+        @contextlib.contextmanager
+        def lock(job_dir):
+            nonlocal locked
+            self.assertEqual(job_dir, self.job)
+            locked = True
+            try:
+                yield
+            finally:
+                locked = False
+
+        read = compat.read_text
+        reads = []
+
+        def checked_read(path):
+            self.assertTrue(locked)
+            reads.append(path)
+            return read(path)
+
+        marker.write_text('{"since": 100, "pids": [22]}')
+        total.write_text("4.5")
+        with (mock.patch.object(procs, "_pause_lock", side_effect=lock),
+              mock.patch.object(compat, "read_text", side_effect=checked_read),
+              mock.patch.object(procs, "_forest", return_value=[]),
+              mock.patch.object(procs, "resume") as resume,
+              mock.patch.object(procs.time, "time", return_value=103)):
+            self.assertEqual(procs.clear_stale(self.job), 7.5)
+            self.assertEqual(procs.clear_stale(self.job), 7.5)
+        resume.assert_called_once_with([22])
+        self.assertEqual(reads, [marker, total, marker, total])
+        self.assertFalse(marker.exists())
+        self.assertEqual(float(total.read_text()), 7.5)
+
+    def test_paused_seconds_does_not_wait_for_held_lock(self):
+        (self.job / "paused.json").write_text('{"since": 100, "pids": [22]}')
+        completed = threading.Event()
+        result = []
+
+        def read():
+            result.append(procs.paused_seconds(self.job, now=104))
+            completed.set()
+
+        reader = threading.Thread(target=read)
+        with (self.job / "paused.lock").open("a+b") as file, compat.exclusive(file.fileno()):
+            reader.start()
+            returned_under_lock = completed.wait(2)
+        reader.join(timeout=2)
+        self.assertTrue(returned_under_lock)
+        self.assertEqual(result, [4])
 
     def test_corrupt_state_treats_only_bad_component_as_zero(self):
         marker, total = self.job / "paused.json", self.job / "paused_total"

@@ -13,6 +13,9 @@ from pathlib import Path
 from . import compat
 
 
+_WINDOWS_EPOCH_SECONDS = 11_644_473_600
+
+
 if compat.WINDOWS:
     import ctypes
     from ctypes import wintypes
@@ -82,44 +85,51 @@ def _windows_times(pid):
 
 def _ps_snapshot():
     try:
-        result = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,time=,comm="],
+        result = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,time=,comm="],
                                 capture_output=True, text=True, errors="replace", check=True)
     except (OSError, subprocess.SubprocessError):
         return []
     rows = []
     for line in result.stdout.splitlines():
         try:
-            pid, ppid, elapsed, name = line.split(maxsplit=3)
+            pid, ppid, pgid, elapsed, name = line.split(maxsplit=4)
             days, sep, clock = elapsed.partition("-")
             seconds = 0.0
             for part in (clock if sep else days).split(":"):
                 seconds = seconds * 60 + float(part)
             if sep:
                 seconds += int(days) * 86400
-            rows.append((int(pid), int(ppid), name, seconds))
+            rows.append((int(pid), int(ppid), name, seconds, int(pgid)))
         except ValueError:
             continue
     return rows
 
 
+def _snapshot():
+    return _windows_snapshot() if compat.WINDOWS else _ps_snapshot()
+
+
 def _forest(roots):
     if not roots:
         return []
-    rows = _windows_snapshot() if compat.WINDOWS else _ps_snapshot()
+    rows = _snapshot()
     by_pid = {}
     children = defaultdict(list)
     for row in rows:
-        pid, ppid, _, _ = row
+        pid, ppid = row[:2]
         by_pid[pid] = row
         children[ppid].append(pid)
     pending = deque((pid, None) for pid in roots if pid in by_pid)
+    if not compat.WINDOWS:
+        groups = set(roots)
+        pending.extend((pid, None) for pid, _, _, _, pgid in rows if pgid in groups)
     seen = set()
     result = []
     while pending:
         pid, parent_start = pending.popleft()
         if pid in seen:
             continue
-        _, ppid, name, cpu_s = by_pid[pid]
+        _, ppid, name, cpu_s = by_pid[pid][:4]
         started = None
         if compat.WINDOWS:
             started, cpu_s = _windows_times(pid)
@@ -132,7 +142,7 @@ def _forest(roots):
 
 
 def tree(root_pid):
-    """Return pid, ppid, name and CPU seconds for a process and its descendants, root first."""
+    """Return process details, root first, including POSIX group members."""
     return _forest((root_pid,)) if _pid(root_pid) else []
 
 
@@ -170,7 +180,7 @@ def resume(pids):
 
 def _read_pause(job_dir):
     try:
-        data = json.loads((job_dir / "paused.json").read_text(encoding="utf-8"))
+        data = json.loads(compat.read_text(job_dir / "paused.json"))
         if (isinstance(data, dict) and type(data.get("since")) in (int, float)
                 and math.isfinite(data["since"]) and isinstance(data.get("pids"), list)
                 and all(_pid(pid) for pid in data["pids"])):
@@ -182,7 +192,7 @@ def _read_pause(job_dir):
 
 def _read_total(job_dir):
     try:
-        total = float((job_dir / "paused_total").read_text(encoding="utf-8"))
+        total = float(compat.read_text(job_dir / "paused_total"))
         if math.isfinite(total) and total >= 0:
             return total
     except (OSError, ValueError):
@@ -208,31 +218,73 @@ def _pause_lock(job_dir):
         yield
 
 
+def _lock_nowait(file):
+    if compat.WINDOWS:
+        import msvcrt
+
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _own_ancestors():
+    parents = {row[0]: row[1] for row in _snapshot()}
+    pid = os.getpid()
+    if pid not in parents:
+        raise ValueError("could not verify the caller's process ancestry")
+    seen = set()
+    while _pid(pid) and pid not in seen:
+        seen.add(pid)
+        pid = parents.get(pid)
+    return seen
+
+
 def pause_job(job_dir, meta):
-    """Freeze the job's CLI tree and record its pause, or return the pause already on disk."""
-    if meta.get("status") != "running":
-        raise ValueError("job is not running")
-    root, wrapper = meta.get("pgid"), meta.get("pid")
-    if not _pid(root) or root == wrapper:
-        raise ValueError("job has no CLI process group")
+    """Freeze the current job's verified CLI tree and record the pause under the job lock."""
     job_dir = Path(job_dir)
     with _pause_lock(job_dir):
+        try:
+            meta = json.loads(compat.read_text(job_dir / "meta.json"))
+        except (OSError, ValueError, RecursionError) as e:
+            raise ValueError("could not read job metadata") from e
+        if not isinstance(meta, dict) or meta.get("status") != "running":
+            raise ValueError("job is not running")
+        root, wrapper = meta.get("pgid"), meta.get("pid")
+        if not _pid(root) or not _pid(wrapper):
+            raise ValueError("the job's CLI is gone")
+        rows = tree(root)
+        if root == wrapper or not any(row["pid"] == root and row["ppid"] == wrapper for row in rows):
+            raise ValueError("the job's CLI is gone")
+        if compat.WINDOWS:
+            created, _ = _windows_times(root)
+            started = meta.get("started")
+            if (created is None or type(started) not in (int, float)
+                    or not (-math.inf < started <= created / 10_000_000 - _WINDOWS_EPOCH_SECONDS + 5)):
+                raise ValueError("the job's CLI is gone")
+        seen = _own_ancestors() | {wrapper}
+        if root in seen:
+            raise ValueError("the job's CLI is gone")
         paused = _read_pause(job_dir)
         if paused is not None:
             return paused
         paused = {"since": time.time(), "pids": []}
-        seen = {wrapper}
         try:
             while True:
-                pids = [row["pid"] for row in tree(root) if row["pid"] not in seen]
+                pids = [row["pid"] for row in rows if row["pid"] not in seen]
                 if not pids:
                     break
                 seen.update(pids)
                 paused["pids"].extend(suspend(pids))
                 # Catch children spawned between taking the snapshot and stopping their parents.
+                rows = tree(root)
+            if not paused["pids"]:
+                raise ValueError("could not suspend the job's CLI")
             _write_atomic(job_dir / "paused.json", json.dumps(paused))
         except BaseException:
-            resume(paused["pids"])
+            if paused["pids"]:
+                resume(paused["pids"])
             raise
         return paused
 
@@ -240,8 +292,6 @@ def pause_job(job_dir, meta):
 def resume_job(job_dir):
     """Thaw the recorded processes and their current descendants, returning total paused seconds."""
     job_dir = Path(job_dir)
-    if _read_pause(job_dir) is None:
-        return _read_total(job_dir)
     with _pause_lock(job_dir):
         paused = _read_pause(job_dir)
         previous = _read_total(job_dir)
@@ -261,6 +311,11 @@ def resume_job(job_dir):
         return total
 
 
+def clear_stale(job_dir):
+    """Resume any recorded pause and fold its elapsed time into the job's total."""
+    return resume_job(job_dir)
+
+
 def _seconds(job_dir, now):
     paused = _read_pause(job_dir)
     total = _read_total(job_dir)
@@ -271,11 +326,12 @@ def _seconds(job_dir, now):
 
 
 def paused_seconds(job_dir, now=None):
-    """Return cumulative pause seconds, including any current pause, from the job files."""
+    """Return cumulative pause seconds without waiting for the pause lock."""
     job_dir = Path(job_dir)
     try:
         # Read both files together when a resume may be moving the current pause into the total.
-        with (job_dir / "paused.lock").open("r+b") as file, compat.exclusive(file.fileno()):
+        with (job_dir / "paused.lock").open("r+b") as file:
+            _lock_nowait(file)
             return _seconds(job_dir, now)
     except OSError:
         return _seconds(job_dir, now)

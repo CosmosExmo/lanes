@@ -1,36 +1,44 @@
 """Git operations for the trusted lanes wrapper."""
 import os
-import shutil
 import stat
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from . import compat
 
 EXCLUDE = ".lanes/"
 _TIMEOUT = 60
+_WRITE_TIMEOUT = 300
 _REPO_ENV = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE",
              "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX"}
 _IDENTITY_ERROR = "no git identity (set user.name/user.email)"
 
 
-def _git(wt, *args):
-    """Run Git with bounded waits and byte-safe output for NUL-delimited paths."""
-    env = {key: value for key, value in os.environ.items() if key not in _REPO_ENV}
+def _invoke(checkout, *args, gitdir=None, timeout=_TIMEOUT):
+    """Invoke Git in a trusted checkout or with an explicit lane admin directory."""
+    env = {key: value for key, value in os.environ.items() if key.upper() not in _REPO_ENV}
     env.update(LC_ALL="C", GIT_EDITOR="true", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
     try:
-        path = os.fspath(wt)
+        path = os.fspath(checkout)
         if not path:
             raise ValueError("empty Git checkout path")
+        path = os.path.abspath(path)
+        env["GIT_CEILING_DIRECTORIES"] = str(Path(path).parent)
+        pinned = [] if gitdir is None else [f"--git-dir={gitdir}", f"--work-tree={path}"]
+        if args[:1] == ("diff",):
+            end = args.index("--") if "--" in args else len(args)
+            args = (*args[:end], "--no-ext-diff", "--no-textconv", *args[end:])
         with tempfile.TemporaryDirectory(prefix="lanes-hooks-") as hooks:
-            argv = compat.resolve_argv(["git", "-C", path, "--no-pager", "-c", f"core.hooksPath={hooks}",
+            argv = compat.resolve_argv(["git", *pinned, "-C", path, "--no-pager", "-c", f"core.hooksPath={hooks}",
                                         "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false", *args])
             # Use files so a descendant holding an output handle cannot block the timeout path.
             with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+                started = time.time_ns()
                 with compat.popen_group(argv, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err) as proc:
                     try:
-                        rc = compat.wait(proc, _TIMEOUT)
+                        rc = compat.wait(proc, timeout)
                     except BaseException:
                         compat.kill_tree(proc.pid, proc)
                         raise
@@ -41,7 +49,18 @@ def _git(wt, *args):
                 return subprocess.CompletedProcess(argv, rc, out.read().decode("utf-8", "surrogateescape"),
                                                    err.read().decode("utf-8", "replace"))
     except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(args, 124, "", "timeout")
+        message = "timeout"
+        if gitdir is not None:
+            lock = Path(gitdir) / "index.lock"
+            try:
+                if lock.lstat().st_mtime_ns > started:
+                    lock.unlink()
+                    message += "; removed index.lock"
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                message += f"; could not remove index.lock: {e}"
+        return subprocess.CompletedProcess(args, 124, "", message)
     except (OSError, TypeError, ValueError) as e:
         return subprocess.CompletedProcess(args, 127, "", str(e))
 
@@ -60,14 +79,75 @@ def _output(result):
     return result.stdout
 
 
-def _rev(wt, name):
-    return _output(_git(wt, "rev-parse", "--verify", "--end-of-options", f"{name}^{{commit}}")).strip()
+def _linked_path(path, prefix=b""):
+    if compat.is_link(path) or not path.is_file():
+        raise OSError(f"invalid linked worktree metadata: {path}")
+    data = path.read_bytes().rstrip(b"\r\n")
+    if not data.startswith(prefix) or not data[len(prefix):] or b"\0" in data:
+        raise OSError(f"invalid linked worktree metadata: {path}")
+    return path.parent / os.fsdecode(data[len(prefix):])
 
 
-def ensure_exclude(wt):
+def _common(wt, gitdir):
+    return Path(_output(_invoke(wt, "rev-parse", "--path-format=absolute", "--git-common-dir",
+                                gitdir=gitdir)).rstrip("\r\n"))
+
+
+def _admin_dir(wt, untrusted):
+    try:
+        if compat.is_link(Path(wt)):
+            raise OSError("worktree is a link")
+        wt = Path(wt).resolve(strict=True)
+        pointer = wt / ".git"
+        # Check the on-disk relationship before allowing Git to read any repository config.
+        admin = _linked_path(pointer, b"gitdir: ").resolve(strict=True)
+        roots = [wt, *(Path(path).resolve() for path in untrusted)]
+        if any(admin == root or root in admin.parents for root in roots):
+            raise OSError("Git admin directory lies inside a worker-writable directory")
+        common = _linked_path(admin / "commondir").resolve(strict=True)
+        if admin != common / "worktrees" / admin.name:
+            raise OSError("invalid linked worktree admin directory")
+        if _linked_path(admin / "gitdir").resolve() != pointer:
+            raise OSError("Git admin directory does not point back to the worktree")
+        actual = Path(_output(_invoke(wt, "rev-parse", "--absolute-git-dir", gitdir=admin)).rstrip("\r\n"))
+        if actual.resolve(strict=True) != admin or _common(wt, admin).resolve(strict=True) != common:
+            raise OSError("invalid linked worktree admin directory")
+        return str(admin)
+    except (RuntimeError, ValueError) as e:
+        raise OSError(f"invalid linked worktree metadata: {e}") from e
+
+
+def admin_dir(wt, untrusted=()):
+    """Return the absolute Git admin directory for a verified linked worktree; it must lie outside `untrusted`
+    (worker-writable dirs) and point back to `wt`, else OSError."""
+    return _admin_dir(wt, untrusted)
+
+
+def _git(wt, *args, gitdir=None, timeout=_TIMEOUT, untrusted=()):
+    if compat.is_link(Path(wt)):
+        raise OSError("worktree is a link")
+    gitdir = _admin_dir(wt, untrusted) if gitdir is None else gitdir
+    return _invoke(wt, *args, gitdir=gitdir, timeout=timeout)
+
+
+def run(wt, *args, gitdir=None, timeout=60, untrusted=()):
+    """Run Git using pinned or verified lane metadata and return its result."""
+    return _git(wt, *args, gitdir=gitdir, timeout=timeout, untrusted=untrusted)
+
+
+def _rev(wt, name, gitdir=None):
+    return _output(_invoke(wt, "rev-parse", "--verify", "--end-of-options", f"{name}^{{commit}}",
+                           gitdir=gitdir)).strip()
+
+
+def ensure_exclude(wt, gitdir=None, untrusted=()):
     """Add EXCLUDE to the shared Git exclude file once, or raise OSError."""
-    path = Path(_output(_git(wt, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")).rstrip("\r\n"))
-    path.parent.mkdir(parents=True, exist_ok=True)
+    gitdir = _admin_dir(wt, untrusted) if gitdir is None else gitdir
+    common = _common(wt, gitdir).resolve(strict=True)
+    path = common / "info" / "exclude"
+    if compat.is_link(path.parent) or compat.is_link(path):
+        raise OSError("Git info/exclude is a link")
+    path.parent.mkdir(exist_ok=True)
     entry = EXCLUDE.encode()
     with path.open("a+b", buffering=0) as f, compat.exclusive(f.fileno()):
         f.seek(0)
@@ -78,33 +158,71 @@ def ensure_exclude(wt):
             f.write(separator + entry + newline)
 
 
-def commit(wt, message):
+def _walk(wt, prepare=None, skip_git=False):
+    """Walk top down, pruning links and letting callers prepare directories before scanning."""
+    pending = [wt]
+    while pending:
+        directory = pending.pop()
+        if compat.is_link(directory):
+            yield directory, True
+            continue
+        if prepare is not None:
+            prepare(directory)
+        for entry in sorted(directory.iterdir()):
+            if skip_git and entry == wt / ".git":
+                continue
+            linked = compat.is_link(entry)
+            yield entry, linked
+            if not linked and entry.is_dir():
+                pending.append(entry)
+
+
+def links(wt):
+    """Return sorted paths of links below the worktree, skipping its root .git entry."""
+    wt = Path(wt)
+    if compat.is_link(wt):
+        raise OSError("worktree is a link")
+    return sorted(entry.relative_to(wt).as_posix() for entry, linked in _walk(wt, skip_git=True) if linked)
+
+
+def commit(wt, message, gitdir=None, untrusted=()):
     """Stage and commit the worktree, reporting its SHA, error and staged file count."""
     result = {"committed": None, "error": None, "files": 0}
     try:
-        ensure_exclude(wt)
-        _output(_git(wt, "add", "-A"))
-        diff = _git(wt, "diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv")
-        if diff.returncode == 0:
+        linked = links(wt)
+        if linked:
+            result["error"] = f"worktree has a link: {linked[0]}"
             return result
-        if diff.returncode != 1:
-            raise OSError(_error(diff))
-        names = _output(_git(wt, "diff", "--cached", "--name-only", "--no-ext-diff", "--no-textconv", "-z"))
+        gitdir = _admin_dir(wt, untrusted) if gitdir is None else gitdir
+        ensure_exclude(wt, gitdir=gitdir)
+        _output(_git(wt, "add", "-A", gitdir=gitdir, timeout=_WRITE_TIMEOUT))
+        raw = _output(_git(wt, "diff", "--cached", "--raw", "--no-renames", "-z", gitdir=gitdir))
+        fields = raw.split("\0")
+        for header, path in zip(fields[::2], fields[1::2]):
+            old_mode, new_mode, *_ = header[1:].split()
+            if old_mode != "160000" and new_mode == "160000":
+                _output(_git(wt, "reset", "-q", gitdir=gitdir))
+                result["error"] = f"nested git repository at {path}; not committed"
+                return result
+        if not raw:
+            return result
+        names = _output(_git(wt, "diff", "--cached", "--name-only", "-z", gitdir=gitdir))
         result["files"] = names.count("\0")
-        saved = _git(wt, "commit", "-m", message, "--no-verify")
+        saved = _git(wt, "commit", "-m", message, "--no-verify", gitdir=gitdir, timeout=_WRITE_TIMEOUT)
         if saved.returncode and any(s in saved.stderr.lower() for s in (
             "identity unknown", "unable to auto-detect email address", "empty ident name", "empty ident email"
         )):
             raise OSError(_IDENTITY_ERROR)
         _output(saved)
-        result["committed"] = _rev(wt, "HEAD")
+        result["committed"] = _rev(wt, "HEAD", gitdir)
     except (OSError, ValueError) as e:
         result["error"] = _message(str(e))
     return result
 
 
-def _dirty(wt):
-    fields = iter(_output(_git(wt, "status", "--porcelain", "-z", "--untracked-files=all")).split("\0"))
+def _dirty(wt, gitdir):
+    fields = iter(_output(_git(wt, "status", "--porcelain", "-z", "--untracked-files=all",
+                              gitdir=gitdir)).split("\0"))
     paths = set()
     for field in fields:
         if field:
@@ -114,48 +232,51 @@ def _dirty(wt):
     return sorted(paths)
 
 
-def info(wt, base=None):
+def info(wt, base=None, gitdir=None, untrusted=()):
     """Report worktree revisions and up to 200 dirty paths. Missing worktrees have null fields."""
     result = dict.fromkeys(("worktree", "branch", "base", "head", "ahead", "dirty_files"))
     if wt is None or not Path(wt).is_dir():
         return result
     result.update(worktree=str(wt), base=base)
     try:
-        result["branch"] = _output(_git(wt, "rev-parse", "--abbrev-ref", "HEAD")).strip()
-        result["head"] = _rev(wt, "HEAD")
-        result["dirty_files"] = _dirty(wt)[:200]
+        gitdir = _admin_dir(wt, untrusted) if gitdir is None else gitdir
+        result["branch"] = _output(_git(wt, "rev-parse", "--abbrev-ref", "HEAD", gitdir=gitdir)).strip()
+        result["head"] = _rev(wt, "HEAD", gitdir)
+        result["dirty_files"] = _dirty(wt, gitdir)[:200]
         if base is not None:
-            start = _rev(wt, base)
-            result["ahead"] = int(_output(_git(wt, "rev-list", "--count", f"{start}..{result['head']}")))
+            start = _rev(wt, base, gitdir)
+            result["ahead"] = int(_output(_git(wt, "rev-list", "--count", f"{start}..{result['head']}",
+                                               gitdir=gitdir)))
     except (OSError, ValueError):
         pass  # Keep fields we could read even if the base or repository is unavailable.
     return result
 
 
-def sync(wt, onto):
+def sync(wt, onto, gitdir=None, untrusted=()):
     """Merge a revision into a clean worktree and abort a failed merge in progress."""
     result = {"ok": False, "head": None, "error": None, "conflicts": []}
     try:
-        result["head"] = _rev(wt, "HEAD")
-        if _dirty(wt):
+        gitdir = _admin_dir(wt, untrusted) if gitdir is None else gitdir
+        result["head"] = _rev(wt, "HEAD", gitdir)
+        if _dirty(wt, gitdir):
             raise OSError("worktree is dirty")
-        if _git(wt, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").returncode == 0:
+        if _git(wt, "rev-parse", "--verify", "--quiet", "MERGE_HEAD", gitdir=gitdir).returncode == 0:
             raise OSError("merge already in progress")
-        dest = _rev(wt, onto)
-        merge = _git(wt, "merge", "--no-edit", "--no-verify", dest)
+        dest = _rev(wt, onto, gitdir)
+        merge = _git(wt, "merge", "--no-edit", "--no-verify", dest, gitdir=gitdir, timeout=_WRITE_TIMEOUT)
         if merge.returncode:
             error = _error(merge)
-            if _git(wt, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").returncode == 0:
-                conflicts = _git(wt, "diff", "--name-only", "--diff-filter=U", "--no-ext-diff", "-z")
+            if _git(wt, "rev-parse", "--verify", "--quiet", "MERGE_HEAD", gitdir=gitdir).returncode == 0:
+                conflicts = _git(wt, "diff", "--name-only", "--diff-filter=U", "-z", gitdir=gitdir)
                 if not conflicts.returncode:
                     result["conflicts"] = sorted(filter(None, conflicts.stdout.split("\0")))
                 if result["conflicts"] and not merge.stderr.strip():
                     error = "merge conflicts"
-                abort = _git(wt, "merge", "--abort")
+                abort = _git(wt, "merge", "--abort", gitdir=gitdir, timeout=_WRITE_TIMEOUT)
                 if abort.returncode:
                     error = f"merge abort failed: {_error(abort)}"
             raise OSError(error)
-        result["head"] = _rev(wt, "HEAD")
+        result["head"] = _rev(wt, "HEAD", gitdir)
         result["ok"] = True
     except (OSError, ValueError) as e:
         result["error"] = _message(str(e))
@@ -165,16 +286,16 @@ def sync(wt, onto):
 def _merged(wt_branch, target, repo):
     head, dest = _rev(repo, wt_branch), _rev(repo, target)
     ref = wt_branch if wt_branch.startswith("refs/heads/") else f"refs/heads/{wt_branch}"
-    log = _output(_git(repo, "reflog", "show", "--format=%H%x00%gs", ref, "--"))
+    log = _output(_invoke(repo, "reflog", "show", "--format=%H%x00%gs", ref, "--"))
     # Lanes creates its branch from the then-current HEAD. The target might have advanced since.
     if any(line.startswith(head + "\0branch: Created from ") for line in log.splitlines()):
         return False
-    ancestor = _git(repo, "merge-base", "--is-ancestor", head, dest)
+    ancestor = _invoke(repo, "merge-base", "--is-ancestor", head, dest)
     if ancestor.returncode == 0:
         return True
     if ancestor.returncode != 1:
         raise OSError(_error(ancestor))
-    cherry = _output(_git(repo, "cherry", dest, head))
+    cherry = _output(_invoke(repo, "cherry", dest, head))
     return not any(line.startswith("+") for line in cherry.splitlines())
 
 
@@ -189,9 +310,8 @@ def merged(wt_branch, target, repo):
         return False
 
 
-def _registered(wt):
-    common = _output(_git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")).rstrip("\r\n")
-    listing = _output(_git(common, "worktree", "list", "--porcelain", "-z"))
+def _registrations(repo):
+    listing = _output(_invoke(repo, "worktree", "list", "--porcelain", "-z"))
     entries = []
     for block in listing.rstrip("\0").split("\0\0"):
         entry = {}
@@ -202,40 +322,78 @@ def _registered(wt):
     main = entries[0]
     if not main.get("worktree"):
         raise OSError("could not locate the main worktree")
-    checkout = Path(main["worktree"]).resolve()
-    for entry in entries[1:]:
-        if "worktree" in entry and Path(entry["worktree"]).resolve() == wt:
-            return checkout, main.get("branch"), entry.get("branch"), "locked" in entry
-    raise OSError("worktree is not registered as a linked checkout")
+    return main, entries[1:]
 
 
-def main_branch(wt):
+def main_branch(wt, gitdir=None, repo=None, untrusted=()):
     """The branch the repo's main checkout has checked out (what `lanes sync` merges by default)."""
-    _, branch, _, _ = _registered(Path(wt).resolve())
+    if repo is None:
+        gitdir = _admin_dir(wt, untrusted) if gitdir is None else gitdir
+        repo = _common(wt, gitdir)
+    main, _ = _registrations(repo)
+    branch = main.get("branch")
     if not branch:
         raise OSError("the main checkout has no current branch; pass --onto")
     return branch.removeprefix("refs/heads/")
 
 
-def _clear_readonly(func, path, exc_info):
-    if not isinstance(exc_info[1], PermissionError) or compat.is_link(Path(path)):
-        raise exc_info[1]
-    os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
-    func(path)
+def _registration(wt, entries):
+    return next((entry for entry in entries if entry.get("worktree")
+                 and Path(os.path.abspath(entry["worktree"])) == wt), {})
+
+
+def _make_writable(path):
+    mode = path.lstat().st_mode
+    required = stat.S_IRWXU if stat.S_ISDIR(mode) else 0
+    if compat.WINDOWS:
+        required = stat.S_IWRITE
+    if mode & required != required:
+        path.chmod(mode | required)
+
+
+def _delete_tree(wt):
+    pending = [(wt, False)]
+    while pending:
+        path, scanned = pending.pop()
+        if compat.is_link(path):
+            compat.remove_link(path)
+        elif path.is_dir():
+            if scanned:
+                path.rmdir()
+            else:
+                _make_writable(path)
+                pending.append((path, True))
+                pending.extend((entry, False) for entry in path.iterdir())
+        else:
+            _make_writable(path)
+            path.unlink()
 
 
 def _remove(repo, root, wt):
-    if root not in wt.parents or wt.resolve() != wt:
+    if root not in wt.parents or compat.is_link(wt) or wt.resolve() != wt:
         raise OSError("worktree path changed before removal")
-    removed = _git(repo, "worktree", "remove", "--force", str(wt))
-    # Git can drop the registration even when its attempt to delete files fails.
-    if removed.returncode and "failed to delete" not in removed.stderr:
-        raise OSError(_error(removed))
+    for entry, linked in _walk(wt, prepare=_make_writable):
+        if linked:
+            compat.remove_link(entry)
+    removed = _invoke(repo, "worktree", "remove", "--force", str(wt))
+    retry = False
+    if removed.returncode:
+        main, entries = _registrations(repo)
+        entry = _registration(wt, entries)
+        if Path(os.path.abspath(main["worktree"])) == wt or "locked" in entry:
+            raise OSError(_error(removed))
+        if entry:
+            if "validation failed, cannot remove working tree" not in removed.stderr:
+                raise OSError(_error(removed))
+            # Git validates the worker's gitfile while the checkout exists. It can remove
+            # the trusted registration once the invalid checkout has been safely deleted.
+            retry = True
+    if compat.is_link(wt) or wt.resolve() != wt:
+        raise OSError("worktree path changed before removal")
     if wt.exists():
-        if wt.resolve() != wt:
-            raise OSError("worktree path changed before removal")
-        kwargs = {"onerror": _clear_readonly} if compat.WINDOWS else {}
-        shutil.rmtree(wt, **kwargs)
+        _delete_tree(wt)
+    if retry:
+        _output(_invoke(repo, "worktree", "remove", "--force", str(wt)))
 
 
 def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
@@ -245,7 +403,9 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
     for job in jobs:
         if job.get("worktree"):
             try:
-                wt = Path(job["worktree"]).resolve()
+                wt = Path(os.path.abspath(job["worktree"]))
+                if wt.resolve() != wt:
+                    continue
             except (OSError, RuntimeError, ValueError):
                 continue
             if root in wt.parents:
@@ -259,27 +419,39 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
         if any(j.get("status") == "running" for j in group) or not wt.is_dir():
             continue
         try:
-            repo, main_branch, branch, locked = _registered(wt)
+            meta = next((job for job in group if job.get("repo") and job.get("gitdir") and job.get("branch")),
+                        group[0])
+            repo, gitdir, branch = meta.get("repo"), meta.get("gitdir"), meta.get("branch")
+            if not gitdir:
+                untrusted = [path for job in group for path in job.get("add_dirs") or ()]
+                gitdir = _admin_dir(wt, untrusted)
+            main, entries = _registrations(repo or _common(wt, gitdir))
+            repo = repo or main["worktree"]
+            entry = _registration(wt, entries)
+            branch = branch or entry.get("branch")
             if not branch:
                 raise OSError("worktree has no checked-out branch")
             row["branch"] = branch.removeprefix("refs/heads/")
-            dest = main_branch if target is None else target
+            dest = main.get("branch") if target is None else target
             if not dest:
                 raise OSError("main worktree has no current branch; supply a target")
             landed = _merged(branch, dest, repo)
             if not landed and not unmerged:
                 continue
-            if landed and not unmerged and _dirty(wt):  # merged tip, but newer uncommitted work on top
-                row["error"] = "merged, but the worktree has uncommitted changes; kept"
-                continue
-            if locked:
+            if landed:
+                dirty = info(wt, gitdir=gitdir)["dirty_files"]
+                if dirty is None:
+                    raise OSError("could not verify the merged worktree is clean; kept")
+                if dirty:
+                    raise OSError("merged, but the worktree has uncommitted changes; kept")
+            if "locked" in entry:
                 raise OSError("worktree is locked")
             if not dry_run:
                 _remove(repo, root, wt)
             row["action"], row["outcome"] = ("removed:merged", "used") if landed else ("removed:unmerged", "wasted")
             if not dry_run:
-                pruned = _git(repo, "worktree", "prune")
-                deleted = _git(repo, "branch", "-D", "--", row["branch"])
+                pruned = _invoke(repo, "worktree", "prune")
+                deleted = _invoke(repo, "branch", "-D", "--", row["branch"])
                 _output(pruned if pruned.returncode else deleted)
         except (OSError, ValueError) as e:
             row["error"] = _message(str(e))
