@@ -322,3 +322,24 @@ class WiringTests(RunnerCase):
         self.assertEqual((meta["status"], meta["failure"]), ("failed", "git status failed"))
         self.assertIn("changed or removed the worktree's .git", meta["note"])
         self.assertTrue(meta["gitdir"])
+
+    def test_add_dir_overlapping_the_repo_git_dir_is_refused(self):
+        self.inv(P("chatgpt", "codex"))  # codex takes --add-dir in write modes (kimi ignores it)
+        repo = self.repo()
+        with mock.patch.object(runner.discover, "read_pool_windows", return_value=None):
+            err = self.die(2, lane=CODEX, mode="write", cwd=repo, worktree=True, add_dirs=[str(repo)])
+            self.assertIn("worker-writable", err)  # the admin dir itself would be writable
+            err = self.die(2, lane=CODEX, mode="write", cwd=repo, worktree=True,
+                           add_dirs=[str(repo / ".git" / "objects")])
+        self.assertIn("overlaps the repo's git dir", err)
+        self.assertEqual(list((state.CACHE_DIR() / "jobs").glob("*")), [])  # rolled back
+
+    def test_error_json_without_answer_field_still_counts_as_cli_error(self):
+        self.inv(P("google:gemini", "agy"))
+        self.stub("agy", """
+            import json
+            print(json.dumps({"status": "ERROR", "error": "model x is not recognized as a known model"}))
+        """)
+        with mock.patch.object(runner.discover, "read_pool_windows", return_value=None):
+            meta = self.meta(self.start(AGY))
+        self.assertEqual((meta["status"], meta["failure"]), ("failed", "model not found"))

@@ -1,3 +1,4 @@
+import contextlib
 import os
 import shlex
 import shutil
@@ -219,6 +220,42 @@ class WorktreeCase(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertEqual(popen.call_args.kwargs["env"]["GIT_CEILING_DIRECTORIES"], str(wt.parent))
 
+    def test_pinned_git_ignores_worker_submodule_filters(self):
+        seed = self.tmp / "seed"
+        seed.mkdir()
+        self.git(seed, "init")
+        self.git(seed, "config", "user.name", "Nested")
+        self.git(seed, "config", "user.email", "nested@example.invalid")
+        (seed / ".gitattributes").write_text("* filter=x\n")
+        sub_head = self.save(seed, "file.txt", "original\n")
+        self.git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{sub_head},sub")
+        self.git(self.repo, "commit", "-m", "track submodule")
+
+        wt = self.lane("submodules")
+        gitdir = worktrees.admin_dir(wt)
+        sub = wt / "sub"
+        shutil.copytree(seed, sub, dirs_exist_ok=True)
+        marker = self.tmp / "filter-ran"
+        self.git(sub, "config", "filter.x.clean", f"echo ran > {shlex.quote(marker.as_posix())}; cat")
+        self.git(sub, "config", "filter.x.required", "true")
+        (sub / "file.txt").write_text("worker content\n")
+        (wt / "lane.txt").touch()
+
+        status = worktrees.run(wt, "status", "--porcelain", "--ignore-submodules=none", gitdir=gitdir)
+        self.assertEqual((status.returncode, status.stdout.splitlines()), (0, ["?? lane.txt"]))
+        self.assertFalse(marker.exists())
+        diff = worktrees.run(wt, "diff", "HEAD", "--ignore-submodules=none", "--", "sub", gitdir=gitdir)
+        self.assertEqual((diff.returncode, diff.stdout), (0, ""))
+        self.assertFalse(marker.exists())
+        self.assertEqual(worktrees.info(wt, gitdir=gitdir)["dirty_files"], ["lane.txt"])
+        self.assertFalse(marker.exists())
+        compat.make_dir_link(sub / "nested-link", self.tmp / "home")
+        with mock.patch.dict(os.environ, {"GIT_LITERAL_PATHSPECS": "1"}):
+            saved = worktrees.commit(wt, "save lane", gitdir=gitdir)
+        self.assertIsNone(saved["error"])
+        self.assertEqual(saved["files"], 1)
+        self.assertFalse(marker.exists())
+
     def test_commit_respects_repo_signing_configuration(self):
         wt = self.lane("signing")
         self.git(self.repo, "config", "commit.gpgSign", "true")
@@ -247,6 +284,55 @@ class WorktreeCase(unittest.TestCase):
         self.assertFalse(wt.exists())
         self.assertEqual(marker.read_text(), "preserve")
 
+    def test_commit_allows_ignored_links_but_denies_tracked_paths_replaced_with_links(self):
+        wt = self.lane("ignored-links")
+        (wt / ".gitignore").write_text("node_modules/\n/shared.txt\n")
+        modules = wt / "node_modules"
+        modules.mkdir()
+        compat.make_dir_link(modules / ".bin", self.tmp / "home")
+        self.assertEqual(worktrees.links(wt), ["node_modules/.bin"])
+        result = worktrees.commit(wt, "ignored link")
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["files"], 1)
+        self.assertNotIn("node_modules", self.git(wt, "ls-files"))
+
+        (wt / "shared.txt").unlink()
+        compat.make_dir_link(wt / "shared.txt", self.tmp / "home")
+        self.assertEqual(worktrees.commit(wt, "replace tracked file")["error"], "worktree has a link: shared.txt")
+
+    def test_commit_allows_only_the_head_target_of_a_tracked_symlink(self):
+        # Stage a symlink with core.symlinks=false so this also runs on Windows without symlink privileges.
+        self.git(self.repo, "config", "core.symlinks", "false")
+        link = self.repo / "tracked-link"
+        link.write_bytes(b"shared.txt")
+        oid = self.git(self.repo, "hash-object", "-w", link.name)
+        self.git(self.repo, "update-index", "--add", "--cacheinfo", f"120000,{oid},{link.name}")
+        self.git(self.repo, "commit", "-m", "track symlink")
+        wt = self.lane("tracked-link")
+        link = wt / link.name
+        with contextlib.ExitStack() as stack:
+            if compat.WINDOWS:
+                is_symlink = Path.is_symlink
+                readlink = os.readlink
+                stack.enter_context(mock.patch.object(Path, "is_symlink", lambda p: p == link or is_symlink(p)))
+                stack.enter_context(mock.patch.object(os, "readlink", lambda p, *a, **kw:
+                                                      link.read_text() if p == link else readlink(p, *a, **kw)))
+            else:
+                self.git(self.repo, "config", "core.symlinks", "true")
+                link.unlink()
+                link.symlink_to("shared.txt")
+            (wt / "ordinary").touch()
+            result = worktrees.commit(wt, "same target")
+            self.assertIsNone(result["error"])
+            self.assertEqual(result["files"], 1)
+            link.unlink()
+            if compat.WINDOWS:
+                link.write_bytes(b"ordinary")
+            else:
+                link.symlink_to("ordinary")
+            self.assertEqual(worktrees.commit(wt, "different target")["error"],
+                             "worktree has a link: tracked-link")
+
     def test_commit_unstages_new_gitlink_but_allows_existing_gitlink_updates(self):
         wt = self.lane("nested")
         nested = wt / "nested repo"
@@ -261,10 +347,14 @@ class WorktreeCase(unittest.TestCase):
                                   "error": "nested git repository at nested repo; not committed"})
         self.assertEqual(self.git(wt, "diff", "--cached", "--name-only"), "")
         self.assertEqual(self.git(wt, "rev-parse", "HEAD"), self.base)
+        (wt / "ordinary").unlink()
         self.git(wt, "add", "nested repo")
         self.git(wt, "commit", "-m", "track the nested repo as a gitlink")
-        self.save(nested, "file", "next")
-        self.assertIsNone(worktrees.commit(wt, "update gitlink")["error"])
+        sub_head = self.save(nested, "file", "next")
+        result = worktrees.commit(wt, "update gitlink")
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["files"], 1)
+        self.assertEqual(self.git(wt, "rev-parse", "HEAD:nested repo"), sub_head)
 
     def test_timeout_cleans_only_a_new_index_lock(self):
         wt = self.lane("locks")
@@ -289,6 +379,17 @@ class WorktreeCase(unittest.TestCase):
             timeout(proc, seconds)
 
         with mock.patch.object(compat, "wait", side_effect=fresh_lock):
+            result = worktrees.run(wt, "status", gitdir=gitdir, timeout=0.25)
+        self.assertEqual((result.returncode, result.stderr), (124, "timeout"))
+        self.assertTrue(lock.is_file())
+        lock.unlink()
+
+        def backdated_new_lock(proc, seconds):
+            lock.touch()
+            os.utime(lock, (old, old))
+            timeout(proc, seconds)
+
+        with mock.patch.object(compat, "wait", side_effect=backdated_new_lock):
             result = worktrees.run(wt, "status", gitdir=gitdir, timeout=0.25)
         self.assertEqual((result.returncode, result.stderr), (124, "timeout; removed index.lock"))
         self.assertFalse(lock.exists())
@@ -435,6 +536,47 @@ class WorktreeCase(unittest.TestCase):
         compat.make_dir_link(link, outsider)
         self.assertEqual(worktrees.gc(self.cache, [self.job(link)], unmerged=True), [])
         self.assertTrue(outsider.is_dir())
+
+    def test_gc_removes_worktree_recorded_under_symlinked_cache(self):
+        alias = self.tmp / "cache-alias"
+        compat.make_dir_link(alias, self.cache)
+        wt = self.lane("aliased", directory=alias / "worktrees")
+        rows = worktrees.gc(alias, [self.job(wt)], unmerged=True)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["worktree"], rows[0]["action"], rows[0]["error"]),
+                         (str(self.worktrees / wt.name), "removed:unmerged", None))
+        self.assertFalse(wt.exists())
+
+    def test_gc_keeps_unresolvable_worktree_with_error(self):
+        path = self.worktrees / "missing"
+        with mock.patch.object(worktrees, "_invoke", side_effect=AssertionError("unexpected Git call")):
+            row, = worktrees.gc(self.cache, [self.job(path)], unmerged=True)
+        self.assertEqual((row["worktree"], row["action"], row["outcome"]), (str(path), "kept", None))
+        self.assertIn("could not resolve worktree path", row["error"])
+
+    def test_remove_deletes_readonly_leftovers_and_prunes_remaining_registration(self):
+        wt = self.lane("registered-leftovers")
+        gitdir = Path(worktrees.admin_dir(wt))
+        original_git = worktrees._invoke
+
+        def leave_registered(repo, *args, **kwargs):
+            if args[:2] == ("worktree", "remove"):
+                directory = wt / "readonly-dir"
+                directory.mkdir()
+                file = directory / "readonly-file"
+                file.touch()
+                if compat.WINDOWS:
+                    file.chmod(stat.S_IREAD)
+                else:
+                    directory.chmod(stat.S_IREAD | stat.S_IEXEC)
+                self.assertTrue(gitdir.is_dir())
+                return subprocess.CompletedProcess(args, 1, "", "error: failed to delete worktree")
+            return original_git(repo, *args, **kwargs)
+
+        with mock.patch.object(worktrees, "_invoke", side_effect=leave_registered):
+            worktrees._remove(self.repo, self.worktrees, wt)
+        self.assertFalse(wt.exists())
+        self.assertFalse(gitdir.exists())
 
     def test_gc_removes_leftovers_without_descending_into_links(self):
         original_git = worktrees._invoke

@@ -1,10 +1,10 @@
 """Git operations for the trusted lanes wrapper."""
+import contextlib
 import os
 import stat
 import subprocess
 import tempfile
-import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import compat
 
@@ -13,13 +13,18 @@ _TIMEOUT = 60
 _WRITE_TIMEOUT = 300
 _REPO_ENV = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE",
              "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX"}
+_PATHSPEC_ENV = {"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"}
 _IDENTITY_ERROR = "no git identity (set user.name/user.email)"
 
 
-def _invoke(checkout, *args, gitdir=None, timeout=_TIMEOUT):
+def _invoke(checkout, *args, gitdir=None, timeout=_TIMEOUT, input_data=None):
     """Invoke Git in a trusted checkout or with an explicit lane admin directory."""
     env = {key: value for key, value in os.environ.items() if key.upper() not in _REPO_ENV}
+    if input_data is not None:
+        # Internal NUL-delimited path lists must use the pathspec rules of the invoking command.
+        env = {key: value for key, value in env.items() if key.upper() not in _PATHSPEC_ENV}
     env.update(LC_ALL="C", GIT_EDITOR="true", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    new_lock = None
     try:
         path = os.fspath(checkout)
         if not path:
@@ -27,16 +32,28 @@ def _invoke(checkout, *args, gitdir=None, timeout=_TIMEOUT):
         path = os.path.abspath(path)
         env["GIT_CEILING_DIRECTORIES"] = str(Path(path).parent)
         pinned = [] if gitdir is None else [f"--git-dir={gitdir}", f"--work-tree={path}"]
-        if args[:1] == ("diff",):
+        if args and args[0] in ("diff", "status"):
             end = args.index("--") if "--" in args else len(args)
-            args = (*args[:end], "--no-ext-diff", "--no-textconv", *args[end:])
+            flags = ("--no-ext-diff", "--no-textconv") if args[0] == "diff" else ()
+            args = (*args[:end], *flags, "--ignore-submodules=all", *args[end:])
         with tempfile.TemporaryDirectory(prefix="lanes-hooks-") as hooks:
             argv = compat.resolve_argv(["git", *pinned, "-C", path, "--no-pager", "-c", f"core.hooksPath={hooks}",
-                                        "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false", *args])
+                                        "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false",
+                                        "-c", "diff.ignoreSubmodules=all", "-c", "status.submoduleSummary=false",
+                                        "-c", "submodule.recurse=false", *args])
             # Use files so a descendant holding an output handle cannot block the timeout path.
-            with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-                started = time.time_ns()
-                with compat.popen_group(argv, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err) as proc:
+            stdin = contextlib.nullcontext(subprocess.DEVNULL) if input_data is None else tempfile.TemporaryFile()
+            with stdin as source, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+                if input_data is not None:
+                    source.write(input_data)
+                    source.seek(0)
+                if gitdir is not None:
+                    lock = Path(gitdir) / "index.lock"
+                    try:
+                        lock.lstat()
+                    except FileNotFoundError:
+                        new_lock = lock
+                with compat.popen_group(argv, env=env, stdin=source, stdout=out, stderr=err) as proc:
                     try:
                         rc = compat.wait(proc, timeout)
                     except BaseException:
@@ -50,12 +67,10 @@ def _invoke(checkout, *args, gitdir=None, timeout=_TIMEOUT):
                                                    err.read().decode("utf-8", "replace"))
     except subprocess.TimeoutExpired:
         message = "timeout"
-        if gitdir is not None:
-            lock = Path(gitdir) / "index.lock"
+        if new_lock is not None:
             try:
-                if lock.lstat().st_mtime_ns > started:
-                    lock.unlink()
-                    message += "; removed index.lock"
+                new_lock.unlink()
+                message += "; removed index.lock"
             except FileNotFoundError:
                 pass
             except OSError as e:
@@ -123,11 +138,11 @@ def admin_dir(wt, untrusted=()):
     return _admin_dir(wt, untrusted)
 
 
-def _git(wt, *args, gitdir=None, timeout=_TIMEOUT, untrusted=()):
+def _git(wt, *args, gitdir=None, timeout=_TIMEOUT, untrusted=(), input_data=None):
     if compat.is_link(Path(wt)):
         raise OSError("worktree is a link")
     gitdir = _admin_dir(wt, untrusted) if gitdir is None else gitdir
-    return _invoke(wt, *args, gitdir=gitdir, timeout=timeout)
+    return _invoke(wt, *args, gitdir=gitdir, timeout=timeout, input_data=input_data)
 
 
 def run(wt, *args, gitdir=None, timeout=60, untrusted=()):
@@ -185,29 +200,101 @@ def links(wt):
     return sorted(entry.relative_to(wt).as_posix() for entry, linked in _walk(wt, skip_git=True) if linked)
 
 
+def _head_entries(wt, gitdir):
+    tree = _git(wt, "ls-tree", "-r", "-z", "HEAD", gitdir=gitdir)
+    if tree.returncode == 128:
+        head = _git(wt, "rev-parse", "--verify", "--quiet", "HEAD", gitdir=gitdir)
+        if head.returncode == 1:  # An unborn branch has no entries to compare.
+            return {}
+    entries = {}
+    for record in filter(None, _output(tree).split("\0")):
+        header, path = record.split("\t", 1)
+        mode, _, oid = header.split()
+        entries[path] = (mode, oid)
+    return entries
+
+
+def _index_entries(wt, gitdir):
+    raw = _output(_git(wt, "ls-files", "--stage", "-z", gitdir=gitdir))
+    entries = {}
+    for record in filter(None, raw.split("\0")):
+        header, path = record.split("\t", 1)
+        mode, oid, _ = header.split()
+        entries[path] = (mode, oid)
+    return entries
+
+
+def _staged_link(wt, linked, head, index, gitlinks, gitdir):
+    candidates = []
+    for path in linked:
+        if any(parent.as_posix() in gitlinks for parent in PurePosixPath(path).parents):
+            continue
+        mode, oid = head.get(path, (None, None))
+        link = Path(wt) / path
+        if mode == "120000" and link.is_symlink():
+            target = _output(_git(wt, "cat-file", "blob", oid, gitdir=gitdir))
+            if os.readlink(link) == target:
+                continue
+        candidates.append(path)
+    if not candidates:
+        return None
+    # Prefix paths to pass literal names, including POSIX names that start with a colon.
+    paths = "".join(f"./{path}\0" for path in candidates).encode("utf-8", "surrogateescape")
+    ignored = _git(wt, "check-ignore", "--no-index", "-z", "--stdin", gitdir=gitdir, input_data=paths)
+    if ignored.returncode not in (0, 1):
+        _output(ignored)
+    excluded = set(ignored.stdout.split("\0"))
+    tracked_dirs = {parent.as_posix() for entry in index for parent in PurePosixPath(entry).parents}
+    return next((path for path in candidates if f"./{path}" not in excluded or path in index or path in tracked_dirs),
+                None)
+
+
+def _stage(wt, indexed_gitlinks, gitdir):
+    args = ("add", "-A")
+    if indexed_gitlinks:
+        # git add refreshes submodule status even with diff.ignoreSubmodules=all.
+        # Update gitlink pointers through the index without scanning the nested checkout.
+        excluded = "".join(f":(exclude,literal){path}\0" for path in indexed_gitlinks)
+        paths = (".\0" + excluded).encode("utf-8", "surrogateescape")
+        _output(_git(wt, *args, "--pathspec-from-file=-", "--pathspec-file-nul", gitdir=gitdir,
+                     timeout=_WRITE_TIMEOUT, input_data=paths))
+        paths = "".join(f"{path}\0" for path in indexed_gitlinks).encode("utf-8", "surrogateescape")
+        _output(_git(wt, "update-index", "--add", "--remove", "-z", "--stdin", gitdir=gitdir,
+                     timeout=_WRITE_TIMEOUT, input_data=paths))
+    else:
+        _output(_git(wt, *args, gitdir=gitdir, timeout=_WRITE_TIMEOUT))
+
+
 def commit(wt, message, gitdir=None, untrusted=()):
     """Stage and commit the worktree, reporting its SHA, error and staged file count."""
     result = {"committed": None, "error": None, "files": 0}
     try:
         linked = links(wt)
-        if linked:
-            result["error"] = f"worktree has a link: {linked[0]}"
-            return result
         gitdir = _admin_dir(wt, untrusted) if gitdir is None else gitdir
         ensure_exclude(wt, gitdir=gitdir)
-        _output(_git(wt, "add", "-A", gitdir=gitdir, timeout=_WRITE_TIMEOUT))
-        raw = _output(_git(wt, "diff", "--cached", "--raw", "--no-renames", "-z", gitdir=gitdir))
-        fields = raw.split("\0")
-        for header, path in zip(fields[::2], fields[1::2]):
-            old_mode, new_mode, *_ = header[1:].split()
-            if old_mode != "160000" and new_mode == "160000":
-                _output(_git(wt, "reset", "-q", gitdir=gitdir))
+        head = _head_entries(wt, gitdir)
+        index = _index_entries(wt, gitdir)
+        indexed_gitlinks = {path: oid for path, (mode, oid) in index.items() if mode == "160000"}
+        if linked:
+            unsafe = _staged_link(wt, linked, head, index, indexed_gitlinks, gitdir)
+            if unsafe is not None:
+                raise OSError(f"worktree has a link: {unsafe}")
+        _stage(wt, indexed_gitlinks, gitdir)
+        # The submodule-safe diff omits staged gitlinks as well as nested dirtiness.
+        old_gitlinks = {path: oid for path, (mode, oid) in head.items() if mode == "160000"}
+        gitlinks = {path: oid for path, (mode, oid) in _index_entries(wt, gitdir).items() if mode == "160000"}
+        for path in gitlinks:
+            if path not in old_gitlinks:
+                _output(_git(wt, "reset", "-q", "--no-refresh", gitdir=gitdir))
                 result["error"] = f"nested git repository at {path}; not committed"
                 return result
-        if not raw:
-            return result
         names = _output(_git(wt, "diff", "--cached", "--name-only", "-z", gitdir=gitdir))
-        result["files"] = names.count("\0")
+        changed = set(filter(None, names.split("\0")))
+        changed.update(path for path in old_gitlinks.keys() | gitlinks.keys()
+                       if old_gitlinks.get(path) != gitlinks.get(path))
+        result["files"] = len(changed)
+        if not changed:
+            return result
         saved = _git(wt, "commit", "-m", message, "--no-verify", gitdir=gitdir, timeout=_WRITE_TIMEOUT)
         if saved.returncode and any(s in saved.stderr.lower() for s in (
             "identity unknown", "unable to auto-detect email address", "empty ident name", "empty ident email"
@@ -370,7 +457,7 @@ def _delete_tree(wt):
 
 
 def _remove(repo, root, wt):
-    if root not in wt.parents or compat.is_link(wt) or wt.resolve() != wt:
+    if wt.parent != root or compat.is_link(wt) or wt.resolve() != wt:
         raise OSError("worktree path changed before removal")
     for entry, linked in _walk(wt, prepare=_make_writable):
         if linked:
@@ -383,17 +470,18 @@ def _remove(repo, root, wt):
         if Path(os.path.abspath(main["worktree"])) == wt or "locked" in entry:
             raise OSError(_error(removed))
         if entry:
-            if "validation failed, cannot remove working tree" not in removed.stderr:
+            if "validation failed, cannot remove working tree" in removed.stderr:
+                # Git can remove the trusted registration once the invalid gitfile is gone.
+                retry = True
+            elif "failed to delete" not in removed.stderr:
                 raise OSError(_error(removed))
-            # Git validates the worker's gitfile while the checkout exists. It can remove
-            # the trusted registration once the invalid checkout has been safely deleted.
-            retry = True
     if compat.is_link(wt) or wt.resolve() != wt:
         raise OSError("worktree path changed before removal")
     if wt.exists():
         _delete_tree(wt)
     if retry:
         _output(_invoke(repo, "worktree", "remove", "--force", str(wt)))
+    _output(_invoke(repo, "worktree", "prune"))
 
 
 def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
@@ -401,22 +489,26 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
     root = Path(cache_dir).resolve() / "worktrees"
     groups = {}
     for job in jobs:
-        if job.get("worktree"):
-            try:
-                wt = Path(os.path.abspath(job["worktree"]))
-                if wt.resolve() != wt:
-                    continue
-            except (OSError, RuntimeError, ValueError):
+        stored = job.get("worktree")
+        if not stored:
+            continue
+        error = None
+        try:
+            path = Path(stored)
+            wt = path.resolve(strict=True)
+            if wt.parent != root or compat.is_link(wt) or compat.is_link(path):
                 continue
-            if root in wt.parents:
-                groups.setdefault(wt, []).append(job)
+        except (OSError, RuntimeError, TypeError, ValueError) as e:
+            wt = str(stored)
+            error = f"could not resolve worktree path: {_message(str(e))}"
+        groups.setdefault((wt, error), []).append(job)
 
     results = []
-    for wt, group in groups.items():
+    for (wt, error), group in groups.items():
         row = {"worktree": str(wt), "branch": group[0].get("branch"), "jobs": [j["job"] for j in group],
-               "action": "kept", "outcome": None, "error": None}
+               "action": "kept", "outcome": None, "error": error}
         results.append(row)
-        if any(j.get("status") == "running" for j in group) or not wt.is_dir():
+        if error or any(j.get("status") == "running" for j in group) or not wt.is_dir():
             continue
         try:
             meta = next((job for job in group if job.get("repo") and job.get("gitdir") and job.get("branch")),
@@ -450,9 +542,7 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
                 _remove(repo, root, wt)
             row["action"], row["outcome"] = ("removed:merged", "used") if landed else ("removed:unmerged", "wasted")
             if not dry_run:
-                pruned = _invoke(repo, "worktree", "prune")
-                deleted = _invoke(repo, "branch", "-D", "--", row["branch"])
-                _output(pruned if pruned.returncode else deleted)
+                _output(_invoke(repo, "branch", "-D", "--", row["branch"]))
         except (OSError, ValueError) as e:
             row["error"] = _message(str(e))
     return results

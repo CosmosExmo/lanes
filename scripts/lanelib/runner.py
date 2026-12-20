@@ -341,8 +341,12 @@ def _spawn(spec, m, env, timeout_s):
             try:
                 if m.get("status") == "running":  # a dead wrapper's reaper needs this to find the agent
                     m["pgid"] = p.pid
-                    _save_meta(m)
-                    _put(jd / "pid", str(p.pid))  # `lanes ps`/`pause` and outside tools find the CLI's tree here
+                    try:
+                        _save_meta(m)
+                        _put(jd / "pid", str(p.pid))  # `lanes ps`/`pause` and outside tools find the CLI's tree here
+                    except OSError:  # without the record nobody could pause or reap it: stop it now
+                        _kill(p)
+                        return 125
                 return _wait_unpaused(p, jd, timeout_s)  # Ctrl-C must reach us while we wait
             except subprocess.TimeoutExpired:
                 _kill(p)
@@ -442,7 +446,8 @@ def _git_link_intact(m):
 def _cli_error(a, rc, answer, stdout, stderr):
     """Text to match the CLI's own error patterns against, or "" when the run produced an answer and exited 0:
     a worker that reads or reviews lanes itself quotes those patterns in its answer."""
-    if rc == 0 and answer.strip():
+    real = answer.strip() and not (a.get("answer_field") and answer == stdout)  # raw-stdout fallback: no answer
+    if rc == 0 and real:
         return ""
     return stderr + "\n" + stdout  # agy puts its error in stdout's JSON
 
@@ -506,17 +511,17 @@ def _execute(m):
     # agy ends its turn at the first denied tool; codex goes on after a refused command, so for codex a refusal
     # only matters where it can leave work undone: a write job (`partial`, never `done`)
     cut = bool(denied) or bool(refused and m["worktree"])
+    if m["worktree"] and m.get("gitdir") and not _git_link_intact(m):  # before any other verdict, limit included
+        notes.append("the worker changed or removed the worktree's .git; review it by hand before using it")
+        m["note"] = "; ".join(notes)
+        _finish(m, "failed", rc, delta, "git status failed")
+        return
     if fail == "limit":
         status = "limit"
         _mark_exhausted(m["pool"])
     elif missing:  # codex exits 0 here with no answer
         status, fail = "failed", "model not found"
     elif m["worktree"]:  # a write job is judged by what changed in its worktree, not by the exit code
-        if m.get("gitdir") and not _git_link_intact(m):
-            notes.append("the worker changed or removed the worktree's .git; review it by hand before using it")
-            m["note"] = "; ".join(notes)
-            _finish(m, "failed", rc, delta, "git status failed")
-            return
         try:
             changed = _wt_snapshot(m) != m["snap"]
         except GitFailed as e:
@@ -532,7 +537,8 @@ def _execute(m):
         status, fail = "failed", "empty answer" if empty else "cut short: tools denied"
     else:
         status = "done" if rc == 0 else "failed"
-    reason = results.failure_reason(rc, m["timeout_s"], procs.paused_seconds(jd)) if rc else None
+    reason = ("could not record the job's state (disk full or meta.json locked)" if rc == 125 else
+              results.failure_reason(rc, m["timeout_s"], procs.paused_seconds(jd)) if rc else None)
     if reason:
         m["reason"] = reason
     elif status == "partial" and cut:
@@ -679,11 +685,16 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
                 first = (_load_meta(resume) or {}) if resume else {}
                 untrusted = [*(first.get("add_dirs") or []), *extra]
                 try:
-                    gitdir = first.get("gitdir") if resume else worktrees.admin_dir(wt)
+                    gitdir = first.get("gitdir") if resume else worktrees.admin_dir(wt, untrusted=untrusted)
                     if not gitdir:  # a worktree made before lanes recorded it: verified derivation
                         gitdir = worktrees.admin_dir(wt, untrusted=untrusted)
                 except OSError as e:
                     raise GitFailed(f"cannot verify the worktree's git dir: {e}")
+                common = Path(gitdir).parent.parent  # <repo>/.git: refs, objects, config, hooks
+                for d in untrusted:  # a writable --add-dir there would let the worker rewrite what lanes' git reads
+                    d = Path(d).resolve()
+                    if d == common or common in d.parents or d in common.parents:
+                        raise GitFailed(f"--add-dir {d} overlaps the repo's git dir ({common}); give a narrower directory")
                 repo = first.get("repo") if resume else None
                 if not repo:
                     r = discover.run_cmd(["git", "-C", str(cwd), "rev-parse", "--show-toplevel"], 30)

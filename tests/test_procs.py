@@ -114,13 +114,29 @@ class ProcessCase(unittest.TestCase):
 
     def test_windows_tree_skips_children_of_previous_pid_owner(self):
         rows = [(1, 0, "root.exe", 0.0), (2, 1, "stale.exe", 0.0), (3, 2, "unrelated.exe", 0.0),
-                (4, 1, "live.exe", 0.0), (5, 4, "denied.exe", 0.0)]
+                (4, 1, "live.exe", 0.0), (5, 4, "denied.exe", 0.0), (6, 5, "unverified.exe", 0.0)]
         times = {1: (100, 1.5), 2: (99, 4.0), 4: (101, 2.0), 5: (None, 0.0)}
         with (mock.patch.object(compat, "WINDOWS", True),
               mock.patch.object(procs, "_windows_snapshot", return_value=rows),
               mock.patch.object(procs, "_windows_times", side_effect=times.__getitem__)):
             result = procs.tree(1)
+            recycled_root = procs._forest([1], identities={1: 99})
         self.assertEqual([(row["pid"], row["cpu_s"]) for row in result], [(1, 1.5), (4, 2.0), (5, 0.0)])
+        self.assertEqual(recycled_root, [])
+
+    def test_posix_creation_time_reads_proc_stat_and_falls_back_to_ps(self):
+        fields = b" ".join([b"S", *([b"0"] * 18), b"654321", b"0"])
+        with (mock.patch.object(compat, "WINDOWS", False),
+              mock.patch.object(Path, "read_bytes", return_value=b"12 (command with ) and space) " + fields) as read,
+              mock.patch.object(procs.subprocess, "run") as run):
+            self.assertEqual(procs._creation_time(12), 654321)
+            run.assert_not_called()
+            read.side_effect = FileNotFoundError
+            run.return_value.stdout = "Sun Dec 20 22:46:09 2026\n"
+            self.assertEqual(procs._creation_time(12), "Sun Dec 20 22:46:09 2026")
+            self.assertEqual(run.call_args.args[0], ["ps", "-p", "12", "-o", "lstart="])
+            run.side_effect = FileNotFoundError
+            self.assertIsNone(procs._creation_time(12))
 
     def test_posix_suspend_and_resume_skip_errors(self):
         with (mock.patch.object(compat, "WINDOWS", False),
@@ -146,6 +162,19 @@ class ProcessCase(unittest.TestCase):
             self.assertEqual(kernel.CloseHandle.call_args_list, [mock.call(handle) for handle in (11, 33, 11)])
             native.NtResumeProcess.assert_called_once_with(11)
 
+    def test_windows_resume_checks_identity_on_the_signaling_handle(self):
+        with (mock.patch.object(compat, "WINDOWS", True),
+              mock.patch.object(procs, "_k32", create=True) as kernel,
+              mock.patch.object(procs, "_nt", create=True) as native,
+              mock.patch.object(procs, "_windows_handle_times", side_effect=[(250, 0), (300, 0)]) as times):
+            kernel.OpenProcess.side_effect = [11, 22]
+            native.NtResumeProcess.return_value = 0
+            self.assertEqual(procs._set_suspended([1, 2], False, {1: 200, 2: 300}), [2])
+        self.assertEqual(kernel.OpenProcess.call_args_list,
+                         [mock.call(0x1800, False, 1), mock.call(0x1800, False, 2)])
+        self.assertEqual(times.call_args_list, [mock.call(11), mock.call(22)])
+        native.NtResumeProcess.assert_called_once_with(22)
+
 
 class JobCase(unittest.TestCase):
     def setUp(self):
@@ -154,7 +183,8 @@ class JobCase(unittest.TestCase):
         self.job = Path(temp.name)
         self.meta = {"status": "running", "pid": 11, "pgid": 22, "started": 90.0}
         self.write_meta(self.meta)
-        times = mock.patch.object(procs, "_windows_times", return_value=((11_644_473_600 + 90) * 10_000_000, 0))
+        self.created = (11_644_473_600 + 90) * 10_000_000
+        times = mock.patch.object(procs, "_windows_times", return_value=(self.created, 0))
         times.start()
         self.addCleanup(times.stop)
 
@@ -165,29 +195,32 @@ class JobCase(unittest.TestCase):
         initial = [dict(pid=22, ppid=11), dict(pid=23, ppid=22), dict(pid=11, ppid=1)]
         expanded = [*initial, dict(pid=24)]
         with (mock.patch.object(procs, "tree", side_effect=[initial, expanded, expanded, expanded]) as tree,
-              mock.patch.object(procs, "suspend", side_effect=[[22], [24], [22, 23, 24]]) as suspend,
               mock.patch.object(procs, "_forest", return_value=[dict(pid=pid) for pid in (22, 24, 25)]) as forest,
-              mock.patch.object(procs, "resume") as resume,
+              mock.patch.object(procs, "_creation_time", return_value=self.created),
+              mock.patch.object(procs, "_set_suspended", side_effect=[[22], [24], [], [22, 23, 24], []]) as signal_processes,
               mock.patch.object(procs.time, "time", return_value=100.0) as clock):
             self.assertFalse(procs.is_paused(self.job))
             self.assertEqual(procs.resume_job(self.job), 0.0)
             self.assertEqual(procs.paused_seconds(self.job), 0.0)
             paused = procs.pause_job(str(self.job), self.meta)
             self.assertEqual(paused, {"since": 100.0, "pids": [22, 24]})
-            self.assertEqual(json.loads((self.job / "paused.json").read_text()), paused)
+            self.assertEqual(json.loads((self.job / "paused.json").read_text()),
+                             {"since": 100.0, "pids": [[22, self.created], [24, self.created]]})
             self.assertTrue(procs.is_paused(self.job))
             self.assertEqual(tree.call_args_list, [mock.call(22)] * 3)
-            self.assertEqual(suspend.call_args_list, [mock.call([22, 23]), mock.call([24])])
+            self.assertEqual(signal_processes.call_args_list, [mock.call([22, 23], True, {22: self.created, 23: self.created}),
+                                                               mock.call([24], True, {24: self.created})])
             clock.return_value = 103.0
             self.assertEqual(procs.pause_job(self.job, self.meta), paused)
-            self.assertEqual(suspend.call_count, 2)
+            self.assertEqual(signal_processes.call_count, 2)
             self.assertEqual(procs.paused_seconds(self.job), 3.0)
             self.assertEqual(procs.paused_seconds(self.job, now=104.5), 4.5)
             self.assertEqual(procs.paused_seconds(self.job, now=99.0), 0.0)
             clock.return_value = 105.0
             self.assertEqual(procs.resume_job(self.job), 5.0)
-            forest.assert_called_once_with([22, 24])
-            resume.assert_called_once_with([22, 24, 25])
+            recorded = {22: self.created, 24: self.created}
+            forest.assert_called_once_with([22, 24], excluded=set(), identities=recorded)
+            self.assertEqual(signal_processes.call_args, mock.call([22, 24, 25], False, recorded))
             self.assertFalse((self.job / "paused.json").exists())
             self.assertFalse(procs.is_paused(self.job))
             self.assertEqual(float((self.job / "paused_total").read_text()), 5.0)
@@ -231,12 +264,12 @@ class JobCase(unittest.TestCase):
             with (mock.patch.object(procs, "_pause_lock", side_effect=lock),
                   mock.patch.object(compat, "read_text", side_effect=checked_read) as reads,
                   mock.patch.object(procs, "tree", return_value=rows) as tree,
-                  mock.patch.object(procs, "suspend") as suspend,
+                  mock.patch.object(procs, "_set_suspended") as signal_processes,
                   self.assertRaisesRegex(ValueError, "the job's CLI is gone")):
                 procs.pause_job(self.job, self.meta)
             tree.assert_called_once_with(33)
             reads.assert_called_once_with(self.job / "meta.json")
-            suspend.assert_not_called()
+            signal_processes.assert_not_called()
         self.assertFalse((self.job / "paused.json").exists())
 
     def test_pause_windows_rejects_reused_root_pid(self):
@@ -244,34 +277,56 @@ class JobCase(unittest.TestCase):
               mock.patch.object(procs, "_pause_lock", return_value=contextlib.nullcontext()),
               mock.patch.object(procs, "_own_ancestors", return_value=set()),
               mock.patch.object(procs, "tree", return_value=[dict(pid=22, ppid=11)]),
-              mock.patch.object(procs, "suspend", return_value=[22]) as suspend):
+              mock.patch.object(procs, "_set_suspended", return_value=[22]) as signal_processes):
             for created in (None, (11_644_473_600 + 84) * 10_000_000):
                 with (mock.patch.object(procs, "_windows_times", return_value=(created, 0)),
                       self.assertRaisesRegex(ValueError, "the job's CLI is gone")):
                     procs.pause_job(self.job, self.meta)
-            suspend.assert_not_called()
+            signal_processes.assert_not_called()
             with mock.patch.object(procs, "_windows_times", return_value=((11_644_473_600 + 85) * 10_000_000, 0)):
                 self.assertEqual(procs.pause_job(self.job, self.meta)["pids"], [22])
+
+    def test_pause_rechecks_root_on_each_snapshot_and_rolls_back(self):
+        initial = [dict(pid=22, ppid=11)]
+        for windows, ppid, created in ((False, 99, self.created), (True, 11, self.created + 1)):
+            expanded = [dict(pid=22, ppid=ppid), dict(pid=23, ppid=22)]
+            with (self.subTest(windows=windows), mock.patch.object(compat, "WINDOWS", windows),
+                  mock.patch.object(procs, "_pause_lock", return_value=contextlib.nullcontext()),
+                  mock.patch.object(procs, "_own_ancestors", return_value=set()),
+                  mock.patch.object(procs, "tree", side_effect=[initial, expanded]) as tree,
+                  mock.patch.object(procs, "_windows_times", side_effect=[(self.created, 0), (created, 0)]),
+                  mock.patch.object(procs, "_creation_time", return_value=self.created),
+                  mock.patch.object(procs, "_set_suspended", side_effect=[[22], []]) as signal_processes,
+                  self.assertRaisesRegex(ValueError, "the job's CLI is gone")):
+                procs.pause_job(self.job, self.meta)
+            self.assertEqual(tree.call_args_list, [mock.call(22), mock.call(22)])
+            recorded = {22: self.created}
+            self.assertEqual(signal_processes.call_args_list,
+                             [mock.call([22], True, recorded), mock.call(recorded, False, recorded)])
+            self.assertFalse((self.job / "paused.json").exists())
 
     def test_pause_protects_self_and_ancestors_and_requires_a_suspension(self):
         rows = [dict(pid=22, ppid=11), dict(pid=33, ppid=22), dict(pid=os.getpid(), ppid=44), dict(pid=44, ppid=55)]
         snapshot = [(os.getpid(), 44, "self", 0), (44, 55, "ancestor", 0), (55, 0, "ancestor", 0)]
         with (mock.patch.object(procs, "tree", return_value=rows),
               mock.patch.object(procs, "_snapshot", return_value=snapshot),
-              mock.patch.object(procs, "suspend", return_value=[]) as suspend,
+              mock.patch.object(procs, "_creation_time", return_value=self.created),
+              mock.patch.object(procs, "_set_suspended", return_value=[]) as signal_processes,
               self.assertRaisesRegex(ValueError, "could not suspend")):
             procs.pause_job(self.job, self.meta)
-        suspend.assert_called_once_with([22, 33])
+        signal_processes.assert_called_once_with([22, 33], True, {22: self.created, 33: self.created})
         self.assertFalse((self.job / "paused.json").exists())
 
     def test_pause_rolls_back_when_state_cannot_be_written(self):
         with (mock.patch.object(procs, "tree", return_value=[dict(pid=22, ppid=11)]),
-              mock.patch.object(procs, "suspend", return_value=[22]),
-              mock.patch.object(procs, "resume") as resume,
+              mock.patch.object(procs, "_creation_time", return_value=self.created),
+              mock.patch.object(procs, "_set_suspended", side_effect=[[22], []]) as signal_processes,
               mock.patch.object(compat, "replace", side_effect=PermissionError),
               self.assertRaises(PermissionError)):
             procs.pause_job(self.job, self.meta)
-        resume.assert_called_once_with([22])
+        recorded = {22: self.created}
+        self.assertEqual(signal_processes.call_args_list,
+                         [mock.call([22], True, recorded), mock.call(recorded, False, recorded)])
         self.assertEqual(sorted(path.name for path in self.job.iterdir()), ["meta.json", "paused.lock"])
 
     def test_resume_reads_state_only_after_lock_and_clear_stale_accounts_once(self):
@@ -302,14 +357,31 @@ class JobCase(unittest.TestCase):
         with (mock.patch.object(procs, "_pause_lock", side_effect=lock),
               mock.patch.object(compat, "read_text", side_effect=checked_read),
               mock.patch.object(procs, "_forest", return_value=[]),
-              mock.patch.object(procs, "resume") as resume,
+              mock.patch.object(procs, "_set_suspended") as signal_processes,
               mock.patch.object(procs.time, "time", return_value=103)):
             self.assertEqual(procs.clear_stale(self.job), 7.5)
             self.assertEqual(procs.clear_stale(self.job), 7.5)
-        resume.assert_called_once_with([22])
+        signal_processes.assert_called_once_with([22], False, {22: None})
         self.assertEqual(reads, [marker, total, marker, total])
         self.assertFalse(marker.exists())
         self.assertEqual(float(total.read_text()), 7.5)
+
+    def test_resume_and_clear_stale_skip_recycled_pids_and_their_descendants(self):
+        marker = self.job / "paused.json"
+        rows = [(22, 11, "valid", 0, 22), (23, 22, "recycled", 0, 22), (24, 23, "unrelated", 0, 22),
+                (25, 22, "child", 0, 22), (26, 1, "unknown-start", 0, 26)]
+        for unpause in (procs.resume_job, procs.clear_stale):
+            marker.write_text('{"since": 100, "pids": [[22, 2000], [23, 2001], [26, null]]}')
+            with (self.subTest(unpause=unpause.__name__),
+                  mock.patch.object(compat, "WINDOWS", False),
+                  mock.patch.object(procs, "_pause_lock", return_value=contextlib.nullcontext()),
+                  mock.patch.object(procs, "_snapshot", return_value=rows),
+                  mock.patch.object(procs, "_creation_time", side_effect={22: 2000, 23: 3000}.__getitem__),
+                  mock.patch.object(procs.signal, "SIGCONT", 18, create=True),
+                  mock.patch.object(procs.os, "kill") as kill):
+                unpause(self.job)
+            self.assertEqual(kill.call_args_list, [mock.call(pid, 18) for pid in (22, 26, 25)])
+            self.assertFalse(marker.exists())
 
     def test_paused_seconds_does_not_wait_for_held_lock(self):
         (self.job / "paused.json").write_text('{"since": 100, "pids": [22]}')

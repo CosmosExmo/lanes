@@ -69,18 +69,37 @@ def _windows_snapshot():
         _k32.CloseHandle(handle)
 
 
+def _windows_handle_times(handle):
+    created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+    if not _k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in (created, exited, kernel, user))):
+        return None, 0.0
+    start, system, app = ((t.dwHighDateTime << 32) | t.dwLowDateTime for t in (created, kernel, user))
+    return start, (system + app) / 10_000_000
+
+
 def _windows_times(pid):
     handle = _k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
         return None, 0.0
     try:
-        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
-        if not _k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in (created, exited, kernel, user))):
-            return None, 0.0
-        start, system, app = ((t.dwHighDateTime << 32) | t.dwLowDateTime for t in (created, kernel, user))
-        return start, (system + app) / 10_000_000
+        return _windows_handle_times(handle)
     finally:
         _k32.CloseHandle(handle)
+
+
+def _creation_time(pid):
+    if compat.WINDOWS:
+        return _windows_times(pid)[0]
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+        return int(fields[19])  # field 22, counting from the state in field 3
+    except (OSError, IndexError, ValueError):
+        try:
+            result = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True,
+                                    text=True, errors="replace", check=True, env={**os.environ, "LC_ALL": "C"})
+            return result.stdout.strip() or None
+        except (OSError, subprocess.SubprocessError):
+            return None
 
 
 def _ps_snapshot():
@@ -109,7 +128,7 @@ def _snapshot():
     return _windows_snapshot() if compat.WINDOWS else _ps_snapshot()
 
 
-def _forest(roots):
+def _forest(roots, excluded=(), identities=None):
     if not roots:
         return []
     rows = _snapshot()
@@ -122,8 +141,20 @@ def _forest(roots):
     pending = deque((pid, None) for pid in roots if pid in by_pid)
     if not compat.WINDOWS:
         groups = set(roots)
-        pending.extend((pid, None) for pid, _, _, _, pgid in rows if pgid in groups)
-    seen = set()
+        # Walk group members with absent parents as well. Exclude any group member
+        # whose parent chain leads to a rejected PID.
+        def eligible(pid):
+            visited = set()
+            while pid in by_pid and pid not in visited:
+                if pid in excluded:
+                    return False
+                visited.add(pid)
+                pid = by_pid[pid][1]
+            return pid not in excluded
+
+        pending.extend((pid, None) for pid, _, _, _, pgid in rows if pgid in groups
+                       and (not excluded or eligible(pid)))
+    seen = set(excluded)
     result = []
     while pending:
         pid, parent_start = pending.popleft()
@@ -133,11 +164,16 @@ def _forest(roots):
         started = None
         if compat.WINDOWS:
             started, cpu_s = _windows_times(pid)
+            expected = identities.get(pid) if identities is not None else None
+            if expected is not None and started != expected:
+                seen.add(pid)
+                continue
             if parent_start is not None and started is not None and started < parent_start:
                 continue  # the parent PID was reused
         seen.add(pid)
         result.append(dict(pid=pid, ppid=ppid, name=name, cpu_s=cpu_s))
-        pending.extend((child, started) for child in children[pid])
+        if not compat.WINDOWS or started is not None:
+            pending.extend((child, started) for child in children[pid])
     return result
 
 
@@ -146,21 +182,28 @@ def tree(root_pid):
     return _forest((root_pid,)) if _pid(root_pid) else []
 
 
-def _set_suspended(pids, stopping):
+def _set_suspended(pids, stopping, identities=None):
     changed = []
     for pid in dict.fromkeys(pid for pid in pids if _pid(pid)):
+        expected = identities.get(pid) if identities is not None else None
         try:
             if compat.WINDOWS:
-                handle = _k32.OpenProcess(0x0800, False, pid)  # PROCESS_SUSPEND_RESUME
+                # Query and signal through the same handle when the PID has a recorded identity.
+                access = 0x0800 if expected is None else 0x1800  # SUSPEND_RESUME | QUERY_LIMITED_INFORMATION
+                handle = _k32.OpenProcess(access, False, pid)
                 if not handle:
                     continue
                 try:
+                    if expected is not None and _windows_handle_times(handle)[0] != expected:
+                        continue
                     operation = _nt.NtSuspendProcess if stopping else _nt.NtResumeProcess
                     if operation(handle) < 0:
                         continue
                 finally:
                     _k32.CloseHandle(handle)
             else:
+                if expected is not None and _creation_time(pid) != expected:
+                    continue
                 os.kill(pid, signal.SIGSTOP if stopping else signal.SIGCONT)
         except (OSError, OverflowError):
             continue
@@ -182,9 +225,17 @@ def _read_pause(job_dir):
     try:
         data = json.loads(compat.read_text(job_dir / "paused.json"))
         if (isinstance(data, dict) and type(data.get("since")) in (int, float)
-                and math.isfinite(data["since"]) and isinstance(data.get("pids"), list)
-                and all(_pid(pid) for pid in data["pids"])):
-            return data
+                and math.isfinite(data["since"]) and isinstance(data.get("pids"), list)):
+            pids = {}
+            for entry in data["pids"]:
+                if _pid(entry):
+                    pids[entry] = None  # Records from older versions only contain the PID.
+                elif (isinstance(entry, list) and len(entry) == 2 and _pid(entry[0])
+                      and (entry[1] is None or type(entry[1]) in (int, str))):
+                    pids[entry[0]] = entry[1]
+                else:
+                    return None
+            return {"since": data["since"], "pids": pids}
     except (OSError, ValueError, OverflowError, RecursionError):
         pass
     return None
@@ -241,6 +292,10 @@ def _own_ancestors():
     return seen
 
 
+def _has_root(rows, root, wrapper):
+    return any(row["pid"] == root and row["ppid"] == wrapper for row in rows)
+
+
 def pause_job(job_dir, meta):
     """Freeze the current job's verified CLI tree and record the pause under the job lock."""
     job_dir = Path(job_dir)
@@ -255,8 +310,9 @@ def pause_job(job_dir, meta):
         if not _pid(root) or not _pid(wrapper):
             raise ValueError("the job's CLI is gone")
         rows = tree(root)
-        if root == wrapper or not any(row["pid"] == root and row["ppid"] == wrapper for row in rows):
+        if root == wrapper or not _has_root(rows, root, wrapper):
             raise ValueError("the job's CLI is gone")
+        created = None
         if compat.WINDOWS:
             created, _ = _windows_times(root)
             started = meta.get("started")
@@ -268,25 +324,31 @@ def pause_job(job_dir, meta):
             raise ValueError("the job's CLI is gone")
         paused = _read_pause(job_dir)
         if paused is not None:
-            return paused
-        paused = {"since": time.time(), "pids": []}
+            return {"since": paused["since"], "pids": list(paused["pids"])}
+        since = time.time()
+        recorded = {}
         try:
             while True:
                 pids = [row["pid"] for row in rows if row["pid"] not in seen]
                 if not pids:
                     break
                 seen.update(pids)
-                paused["pids"].extend(suspend(pids))
+                identities = {pid: created if pid == root and compat.WINDOWS else _creation_time(pid)
+                              for pid in pids}
+                stopped = _set_suspended(pids, True, identities)
+                recorded.update((pid, identities[pid]) for pid in stopped)
                 # Catch children spawned between taking the snapshot and stopping their parents.
                 rows = tree(root)
-            if not paused["pids"]:
+                if not _has_root(rows, root, wrapper) or (compat.WINDOWS and _windows_times(root)[0] != created):
+                    raise ValueError("the job's CLI is gone")
+            if not recorded:
                 raise ValueError("could not suspend the job's CLI")
-            _write_atomic(job_dir / "paused.json", json.dumps(paused))
+            _write_atomic(job_dir / "paused.json", json.dumps({"since": since, "pids": list(recorded.items())}))
         except BaseException:
-            if paused["pids"]:
-                resume(paused["pids"])
+            if recorded:
+                _set_suspended(recorded, False, recorded)
             raise
-        return paused
+        return {"since": since, "pids": list(recorded)}
 
 
 def resume_job(job_dir):
@@ -297,9 +359,13 @@ def resume_job(job_dir):
         previous = _read_total(job_dir)
         if paused is None:
             return previous
-        pids = paused["pids"]
-        descendants = _forest(pids)
-        resume(list(dict.fromkeys([*pids, *(row["pid"] for row in descendants)])))
+        recorded = paused["pids"]
+        rejected = {pid for pid, created in recorded.items()
+                    if created is not None and _creation_time(pid) != created}
+        pids = [pid for pid in recorded if pid not in rejected]
+        descendants = _forest(pids, excluded=rejected, identities=recorded)
+        all_pids = dict.fromkeys([*pids, *(row["pid"] for row in descendants)])
+        _set_suspended(list(all_pids), False, recorded)
         total = previous + max(0.0, time.time() - paused["since"])
         total_file = job_dir / "paused_total"
         _write_atomic(total_file, str(total))
