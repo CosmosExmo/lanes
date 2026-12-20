@@ -1,6 +1,8 @@
 # Changelog
 
-## 2.4.4 — 2026-12-17
+## 2.5.0 — unreleased
+
+### Windows lane access (PR #5)
 
 - `--add-dir` refuses a directory that equals, contains or lies inside the lanes cache or the lanes install dir, and (on
   Windows) drive-relative values such as `D:build` or `\\foo` ("give a fully qualified path"). The supplied path is kept as is;
@@ -8,18 +10,12 @@
 - agy effort: `no_effort_models` now lists the orchestrator ids (`gemini-pro-orchestrator*`) instead of `*-argon`; the
   discovery probe uses the same helper (`discover.without_effort`), so probing such a model drops `--effort` too.
 
-## 2.4.3 — 2026-12-17
-
 - The missing-`rg` hint names the platform's tools (Select-String/findstr on Windows, grep on POSIX) and uses
   `compat.which`, so an extensionless shim does not count as `rg`.
-
-## 2.4.2 — 2026-12-17
 
 - agy effort drop is now narrow: `--effort` is left out only for models matching the adapter's `no_effort_models`
   (`gemini-*-argon`) and for the value "default"; unsuffixed ids such as `claude-sonnet-5-5` keep a requested effort.
   The flag is removed from the template before substitution, so a prompt or model that reads "--effort" cannot confuse it.
-
-## 2.4.1 — 2026-12-17
 
 - Reviews of 2.4.0 applied. Removed the automatic git-dir grants for codex write jobs: workers do not commit (the lead
   commits from the diff), and writable git metadata let a worker change config that the parent's git later runs.
@@ -30,8 +26,6 @@
 - The outside-path warning normalizes `..`, understands UNC and quoted paths with spaces, skips URLs and one-segment
   tokens like `/plan`, counts the `--add-dir` dirs as inside, and is tested with explicit Windows/POSIX path rules.
 
-## 2.4.0 — 2026-12-17
-
 - `lanes run --add-dir PATH` (repeatable): codex write lanes get the directory as writable (e.g. a `CARGO_TARGET_DIR` on
   another drive), agy lanes get it as a readable workspace dir. A codex write job in a worktree also gets the
   repo's git dirs (its own gitdir, objects, refs, logs), so `git commit` works inside the worktree. `CARGO_TARGET_DIR` is never picked up on its own.
@@ -39,17 +33,19 @@
 - agy: when the prompt names absolute paths outside the working directory and no `--add-dir` is set, `lanes run`
   warns that agy reads only its cwd.
 
-## 2.3.4 — 2026-12-17
-
 - agy: `--effort` is left out for a model whose slug has no effort suffix (`gemini-pro-orchestrator-argon`: "--effort is
   not supported for model") and for an effort value agy does not list ("default"). Both used to fail the job at once.
-
-## 2.3.3 — 2026-12-17
 
 - Workers may read any path the task names. The preamble said "Work only inside the current directory", which codex
   read as a ban on reading files outside it (notes, logs); it now limits writes only.
 - When `rg` is not on PATH the preamble tells the worker to use Select-String, findstr or git grep, so it stops
   losing turns to "command not found".
+
+## 2.3.3 — 2026-12-19
+
+- Gemini Helium (`gemini-helium`, released 2026-12-18) is a T0/T1 lane ahead of Hydrogen: Google positions it for
+  speed and high-volume work, with stronger results at lower latency and cost than Hydrogen. Before, the broad
+  Gemini rule treated it as a T1/T2 model, so cheap T0 jobs never used it and a T2 review could land on it.
 
 ## 2.3.2 — 2026-12-17
 
