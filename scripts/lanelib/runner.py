@@ -372,9 +372,9 @@ def _spawn(spec, m, env, timeout_s):
 
 def _wait_unpaused(p, jd, timeout_s):
     """compat.wait with a deadline that stops while `lanes pause` holds the job: paused time is not run time."""
-    t0 = time.time()
+    t0 = time.monotonic()  # never the wall clock: it can jump (WSL resyncs it by over a minute at a time)
     while True:
-        left = t0 + timeout_s + procs.paused_seconds(jd) - time.time()
+        left = t0 + timeout_s + procs.paused_seconds(jd) - time.monotonic()
         if left <= 0 and not procs.is_paused(jd):
             raise subprocess.TimeoutExpired(p.args, timeout_s)
         try:

@@ -200,7 +200,7 @@ class WiringTests(RunnerCase):
             stack.enter_context(mock.patch.object(runner, "POLL", 10))
             wait = stack.enter_context(mock.patch.object(runner.compat, "wait"))
             # The first pause sample is stale at 107. On resume, seven seconds move the deadline to 112.
-            clock.time.side_effect = [100, 107, 111]
+            clock.monotonic.side_effect = [100, 107, 111]
             procs.paused_seconds.side_effect = [1, 7]
             procs.is_paused.side_effect = [True, False]
             wait.side_effect = [subprocess.TimeoutExpired(process.args, 0.25), 0]
