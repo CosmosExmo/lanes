@@ -154,6 +154,9 @@ Optional file `~/.config/lanes/config.json` (override with `$LANES_CONFIG`):
 | `orchestrator_reserve_pct` | `3` | Share of your own pool's window held back for synthesis |
 | `prompt_hint` | `false` | Point the agent at the skill on matching prompts (hook) |
 | `agent_guard` | `false` | Refuse Claude Code `Agent`/`Task` calls without `model` and `effort` (hook) |
+| `commit` | `false` | Write jobs that end `done` are committed by lanes (as if `--commit` were passed) |
+| `priority` | `null` | `"below-normal"`: start every lane's CLI at lower CPU priority |
+| `timeouts` | `{}` | Default `--timeout` in seconds by `"cli:kind"`, `"cli"` or `"kind"` (e.g. `{"codex:write": 3600}`) |
 
 State lives in `~/.cache/lanes` (override with `$LANES_CACHE`): `inventory.json`, `ledger.jsonl`, `jobs/<id>/`, `worktrees/<id>/`.
 

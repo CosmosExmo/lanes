@@ -112,12 +112,25 @@ def _kill_on_close_job(proc, allow_breakaway=False):
     return None
 
 
-def popen_group(argv, detached=False, **kw):
+def popen_group(argv, detached=False, *, priority=None, **kw):
     """Popen in a new process group/session, so the terminal never signals it and kill_tree reaches
-    all of it. `detached` (the background wrapper) must also outlive the calling console."""
+    all of it. `detached` outlives the calling console. `priority="below-normal"` lowers CPU priority."""
+    if priority not in (None, "below-normal"):
+        raise ValueError(f"unknown priority: {priority}")
     if not WINDOWS:
+        if priority == "below-normal":
+            preexec = kw.get("preexec_fn")
+
+            def lower_priority():
+                os.nice(10)
+                if preexec is not None:
+                    preexec()
+
+            kw["preexec_fn"] = lower_priority
         return subprocess.Popen(argv, start_new_session=True, **kw)
     flags = _CREATE_NEW_PROCESS_GROUP | (_CREATE_NO_WINDOW if detached else 0)
+    if priority == "below-normal":
+        flags |= 0x4000  # BELOW_NORMAL_PRIORITY_CLASS
     if detached:
         try:  # leave the caller's job object, if it lets us, so closing that console does not kill the job
             return subprocess.Popen(argv, creationflags=flags | _CREATE_BREAKAWAY_FROM_JOB, **kw)

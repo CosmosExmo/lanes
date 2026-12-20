@@ -209,7 +209,24 @@ through the shell tool; write lanes need the working directory to be a git repo 
 
 ## Directory access (Windows-verified, codex 0.177, agy 1.5)
 
-- codex: `-s read-only` reads anywhere; `-s workspace-write` writes only the worktree plus `--add-dir DIR` (repeatable, passed from `lanes run --add-dir`). codex write workers cannot commit; the lead commits. lanes grants no git metadata: a writable `.git` lets a worker change the config that the parent's `git status`/`git diff` then runs outside the sandbox, and the shared objects and refs touch every worktree. (codex also keeps a writable root named `.git` read-only.)
+- codex: `-s read-only` reads anywhere; `-s workspace-write` writes only the worktree plus `--add-dir DIR` (repeatable, passed from `lanes run --add-dir`). codex write workers cannot commit (`index.lock` is denied); `lanes run --commit` has lanes commit after a `done` job instead, with hooks off (`core.hooksPath` set to an empty dir, `--no-verify`), since a worker may have edited a hooks dir inside the worktree. lanes grants no git metadata: a writable `.git` lets a worker change the config that the parent's `git status`/`git diff` then runs outside the sandbox, and the shared objects and refs touch every worktree. (codex also keeps a writable root named `.git` read-only.) The preamble tells write workers not to try.
+- codex `exec` refuses every approval request (`approval: on-request` in the user's config; stderr has `Rejected("approval request failed")` from `codex_core::tools::router`). lanes counts those lines: such a job is `partial` or `failed`, never `done`. Give the worker the directory with `--add-dir` instead of asking it to escalate.
+- A per-lane build dir (`target/` inside each worktree) costs a full cold build per lane (5-10 min and several GB for a large Rust workspace). A shared one goes through `--add-dir` (e.g. `CARGO_TARGET_DIR` on another drive; two lanes building at once then wait on cargo's lock). `lanes gc` removes merged worktrees together with their build dirs.
 - agy: reads only its working directory unless `--add-dir DIR` (repeatable) is given. In write modes agy makes such a dir an editable workspace extension, so lanes passes `--add-dir` in read mode only and ignores it (with a note) in write modes. `lanes run` warns when an agy prompt names absolute paths outside the cwd and the `--add-dir` dirs.
 - agy rejects `--effort` for `gemini-pro-orchestrator-argon` (listed in the adapter's `no_effort_models`) and for the value `default`; lanes leaves the flag out for those.
 - `rg` may be missing; the preamble then names the platform's alternatives.
+
+## Process control (measurements, games, benchmarks)
+
+Each job records its CLI's pid in `<cache>/jobs/<job>/pid`. `lanes ps` lists running lanes with their whole process
+tree (test binaries, MCP servers the CLI started) and CPU seconds. `lanes pause [id...]` freezes those trees
+(Windows `NtSuspendProcess`, POSIX `SIGSTOP`) and `lanes unpause` thaws them; `lanes quiesce` / `unquiesce` do it for
+every lane. The lanes wrapper itself is not frozen: it keeps the timeout clock, which stops while the job is paused.
+`--priority below-normal` (or `"priority": "below-normal"` in config.json) starts the CLI at lower priority; its
+children inherit it.
+
+## Starting lanes from Claude Code
+
+Use the Bash tool with `run_in_background: true` and `lanes run ...` without `--bg`; the harness then reports the
+end of the job. A shell `&` or `--bg` detaches it: nothing will notify you, so `lanes wait <id>` is required, and
+polling `out.txt` in a sleep loop wastes turns.

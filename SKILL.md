@@ -93,6 +93,8 @@ lanes run --pool P --cli C [--provider V] --model M --effort E --mode write --wo
           --prompt-file brief.md --tier T1 --kind write --task code   # blocks until done, prints status + answer
 lanes wait <id> [<id> ...]           # collects --bg jobs: one blocking call for all of them; never poll in a loop
 lanes mark <id> used|reworked|wasted # outcome into the ledger; `lanes ledger` prints totals
+lanes gc [--unmerged] [--dry-run]    # remove merged lane worktrees, mark their jobs used (unmerged: wasted)
+lanes ps | pause [id] | unpause [id] # lane process trees; freeze/thaw them (timeout clock stops); quiesce = all
 lanes unmapped [--ack]               # models no rule covers + report link (see Unmapped models)
 ```
 
@@ -120,14 +122,23 @@ approval reason`. Rows are ranked, so take the first usable row; `--n 3` gives f
 **`run` flags** come from the `pick` row: `--pool --cli --provider --model --effort`, plus `--from <pool>|none`
 when your own pool is not detected. The lane must be one `discover` found for that pool (exit 2 otherwise).
 `--mode read|write|write_shell`; `write` and `write_shell` need `--worktree` or `--resume` (a fresh git worktree
-on branch `lanes/<job>`; exit 2 without). `--bg` returns at once; without it
-`run` waits and prints the answer. Answers land in `<cache>/jobs/<job>/out.txt`
-(`$LANES_CACHE`, default `~/.cache/lanes`); `lanes wait --json` also gives `worktree` and `branch`.
+on branch `lanes/<job>`; exit 2 without). `--commit [--commit-message M]`: when a write job ends `done`, lanes
+commits the worktree itself (workers cannot: their sandbox has no git metadata), and the status line shows
+`committed=<sha> base=.. head=..`. `--priority below-normal` lowers the CLI and its children; `--timeout` defaults
+to `timeouts` in config.json (`"codex:write"`, `"codex"` or `"write"` keys), else 1800 s, and paused time does not count.
+`--bg` returns at once; without it `run` waits and prints the answer. Answers land in `<cache>/jobs/<job>/out.txt`
+(`$LANES_CACHE`, default `~/.cache/lanes`); `lanes wait --json` also gives `worktree`, `branch`, `lane` (the
+worktree id `--resume` takes) and `git` (`base`, `head`, `ahead`, `dirty_files`). When the answer ends with a
+```` ```json ```` block (ask for one in the brief's OUTPUT section) it is saved as `answer.json`, and
+`lanes wait <id> --field results` prints just that part.
 Exit codes: 0 ok, 2 usage/environment or wait timeout, 3 nested, 4 approval needed (api/unknown billing, or the job
 would cross an overage pool's plan limit), 6 job failed, limit, partial or no_changes. An exit-0 run with an empty
 answer is `failed` ("empty answer"). So is an agy run that lists `denied_actions`: headless agy ends the turn at
 the first tool it had to ask for, so the answer is only what came before ("cut short: tools denied"; the tools are
-named in the job's `note`).
+named in the job's `note`). A codex job whose shell commands the sandbox refused is never `done`: `partial` when it
+changed files, else `failed`, with "sandbox refused N command(s)" in the note. A model the CLI does not know is
+`failed` ("model not found": run `lanes discover --refresh`), and a model that rejects `--effort` is retried once
+without it. A non-`done` line names the reason (`timeout after N s`, `exit code N`, `killed or died`).
 
 ### Routing rules
 
@@ -148,10 +159,13 @@ named in the job's `note`).
    refuses (exit 4) a job that would not fit, even if `pick` listed it. api/unknown billing needs `approval`; pass
    `--allow-spend` only after the user agreed to that spend in this conversation.
 5. **Writes** run `--mode write --worktree`, one disjoint file set per lane. A write is judged by the diff
-   (`git -C <worktree> diff`), never by exit code: status `done` means files changed, `no_changes` is a failure,
+   (`git -C <worktree> diff <base>` covers both committed and uncommitted work; `base` is in the status line),
+   never by exit code: status `done` means files changed, `no_changes` is a failure,
    and `partial` means files changed but the run then failed or timed out (worktree kept: read the diff, then
    accept it, `--resume` it or discard it).
    Read the diff yourself (T3), run the tests, merge the branch. If it needs shell (tests), `--needs-shell`.
+   If main moved meanwhile, `lanes sync <worktree id>` merges it in (conflicts are aborted and listed). After
+   merging, `lanes gc` removes merged worktrees and marks their jobs `used`.
 6. **No silent fallback.** A failed or `limit` lane is reported to the user in one line; you then pick the next
    `pick` row yourself and `lanes mark <id> wasted`. A limit-cut write continues with `--resume <job>` in the same worktree.
 7. **No nesting.** Lane prompts say "do not delegate". `lanes run` exits 3 inside a lane: then do the work yourself.

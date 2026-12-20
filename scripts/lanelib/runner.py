@@ -20,7 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import compat, discover, pick, state
+from . import compat, discover, pick, procs, results, state, worktrees
 from .quota import Window, effective_used
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +28,8 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 _HEAD = "You are a worker started by `lanes`. Do not delegate, spawn agents or call other agent CLIs. "
 _TAIL = " You may read any file or directory the task names, wherever it is. Finish with a short result summary."
 PREAMBLE = _HEAD + "Write only inside the current directory." + _TAIL
+NO_COMMIT = (" Leave your changes uncommitted: do not run git commit, git add or git stash (the git metadata is outside"
+             " your sandbox; lanes or the lead commits from your diff).")
 NO_RG = " `rg` is not installed here; use %s."
 POLL = 2
 QUOTA_READERS = ("claude_usage", "codex_rpc", "agy_usage")
@@ -40,13 +42,17 @@ def load_adapters():
     return json.loads((ROOT / "adapters.json").read_text())
 
 
-def preamble(write_dirs=()):
+def preamble(write_dirs=(), write=False):
     """PREAMBLE, plus a hint when ripgrep is missing (workers that call `rg` lose turns to the failure).
-    The write sentence names the effective writable roots: the current directory and the --add-dir paths passed."""
+    The write sentence names the effective writable roots: the current directory and the --add-dir paths passed.
+    Write jobs are told not to commit: codex cannot write the worktree's git dir, and every failed attempt costs
+    the worker turns (and lanes now commits for it with --commit)."""
     text = PREAMBLE
     if write_dirs:
         text = (_HEAD + "Write only inside the current directory and these directories: " + "; ".join(write_dirs)
                 + "." + _TAIL)
+    if write:
+        text += NO_COMMIT
     if compat.which("rg"):
         return text
     return text + NO_RG % ("Select-String, findstr or git grep" if compat.WINDOWS else "grep or git grep")
@@ -325,12 +331,13 @@ def _spawn(spec, m, env, timeout_s):
     try:
         with open(spec["stdin"], "rb") as stdin:
             p = compat.popen_group(compat.resolve_argv(spec["argv"]), cwd=m["cwd"], env=env, stdin=stdin,
-                                   stdout=fds[0], stderr=fds[1])
+                                   stdout=fds[0], stderr=fds[1], priority=m.get("priority"))
             if m.get("status") == "running":  # a dead wrapper's reaper needs this to find the agent
                 m["pgid"] = p.pid
                 _save_meta(m)
+                _put(jd / "pid", str(p.pid))  # `lanes ps`/`pause` and outside tools find the CLI's tree here
             try:
-                return compat.wait(p, timeout_s)  # Ctrl-C must reach us while we wait
+                return _wait_unpaused(p, jd, timeout_s)  # Ctrl-C must reach us while we wait
             except subprocess.TimeoutExpired:
                 _kill(p)
                 return 124
@@ -344,6 +351,19 @@ def _spawn(spec, m, env, timeout_s):
             signal.signal(signal.SIGTERM, old)
         for fd in fds:
             os.close(fd)
+
+
+def _wait_unpaused(p, jd, timeout_s):
+    """compat.wait with a deadline that stops while `lanes pause` holds the job: paused time is not run time."""
+    t0 = time.time()
+    while True:
+        left = t0 + timeout_s + procs.paused_seconds(jd) - time.time()
+        if left <= 0 and not procs.is_paused(jd):
+            raise subprocess.TimeoutExpired(p.args, timeout_s)
+        try:
+            return compat.wait(p, min(POLL, max(left, 0.25)))
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def _write_answer(adapter, mode, jd, stdout):
@@ -373,40 +393,114 @@ def _denied(stdout):
         return []
 
 
+def _streams(jd):
+    return tuple((jd / n).read_text(errors="replace") for n in ("stdout.txt", "stderr.txt"))
+
+
+def _retry_without_effort(m, a, jd):
+    """The CLI refused the effort flag for this model (agy: "--effort is not supported for model"): run once more
+    without it. Only when the refusal ended the run before it changed anything."""
+    if m.get("effort") in ("", "default", None) or m.get("effort_retried"):
+        return None
+    if m["worktree"] and _snapshot(m["worktree"]) != m["snap"]:
+        return None
+    lane = {k: m.get(k) for k in ("pool", "cli", "provider", "model")}
+    lane["effort"] = "default"  # discover.without_effort drops the flag for "default"
+    argv, stdin = build_argv(a, lane, m["mode"], jd / "prompt.txt", jd / "out.txt", m["timeout_s"], m["cwd"],
+                             m.get("add_dirs") or [])
+    _put(jd / "argv.json", json.dumps({"argv": argv, "stdin": stdin}))
+    m["effort_retried"] = True
+    _put(jd / "out.txt")
+    return _spawn({"argv": argv, "stdin": stdin}, m, child_env(a, "read" if m["mode"] == "read" else "write"),
+                  m["timeout_s"])
+
+
+def _commit_message(m, answer):
+    """--commit-message, else the answer's first prose line (markdown marks stripped, <= 72 chars)."""
+    if isinstance(m.get("commit"), str) and m["commit"].strip():
+        return m["commit"].strip()
+    for line in answer.splitlines():
+        t = re.sub(r"^[#>*\-\s`]+|[*`]+", "", line).strip()
+        if len(t) > 3:
+            subject = t if len(t) <= 72 else t[:69].rstrip() + "..."
+            break
+    else:
+        subject = f"lanes {m['job']}"
+    return f"{subject}\n\nlanes job {m['job']} ({m['pool']} {m['cli']} {m['model']} {m.get('effort') or ''})".rstrip()
+
+
 def _execute(m):
     jd, adapters, cfg = _jobs() / m["job"], load_adapters(), state.load_config()
     a, spec = adapters[m["cli"]], json.loads((_jobs() / m["job"] / "argv.json").read_text())
     before = _read_quota(m, adapters, cfg)
     rc = _spawn(spec, m, child_env(a, "read" if m["mode"] == "read" else "write"), m["timeout_s"])
+    notes = []
+    stdout, stderr = _streams(jd)
+    if results.rejected_effort(a, stdout + "\n" + stderr):
+        try:
+            rc2 = _retry_without_effort(m, a, jd)
+        except GitFailed:
+            rc2 = None
+        if rc2 is not None:
+            rc = rc2
+            notes.append(f"{m['model']} rejected --effort {m['effort']}; ran without it")
+            stdout, stderr = _streams(jd)
     t1 = time.time()
     after = _read_quota(m, adapters, cfg) if before else None
     delta = _delta(before, after) if before and after and not _overlapped(m, t1) else None
-    stdout, stderr = ((jd / n).read_text(errors="replace") for n in ("stdout.txt", "stderr.txt"))
     answer = _write_answer(a, m["mode"], jd, stdout)
+    data = results.structured_answer(answer)
+    if data is not None:  # the brief's OUTPUT block, for `lanes wait --field`
+        _put(jd / "answer.json", json.dumps(data, indent=1))
     fail = classify_failure(a, rc, stdout, stderr)
-    notes = []
     denied = _denied(stdout)  # agy lists only the asks it auto-denied, and each one ended the turn there
     if denied:
         notes.append("tools denied: " + ", ".join(denied))
+    refused = results.sandbox_denials(a, stderr)  # codex exec rejects every approval request it would need
+    if refused:
+        notes.append(f"sandbox refused {refused} command(s); the task may be incomplete")
+    missing = results.model_missing(a, stdout + "\n" + stderr)
+    if missing:
+        notes.append(f"{m['model']} is not available to {m['cli']}; run `lanes discover --refresh`")
     empty = bool(a.get("answer_field")) and not answer.strip()  # exit 0 without an answer is not a success
     if empty:
         notes.append("empty answer")
-    if notes:
-        m["note"] = "; ".join(notes)
+    cut = bool(denied or refused)
     if fail == "limit":
         status = "limit"
         _mark_exhausted(m["pool"])
+    elif missing:  # codex exits 0 here with no answer
+        status, fail = "failed", "model not found"
     elif m["worktree"]:  # a write job is judged by what changed in its worktree, not by the exit code
         try:
             changed = _snapshot(m["worktree"]) != m["snap"]
         except GitFailed as e:
             _finish(m, "failed", rc, delta, str(e))
             return
-        status = ("done" if rc == 0 and not denied else "partial") if changed else "no_changes" if rc == 0 else "failed"
-    elif (empty or denied) and rc == 0:  # a write job with a worktree is judged by its diff instead (above)
+        if changed:
+            status = "done" if rc == 0 and not cut else "partial"
+        elif rc == 0 and not cut:
+            status = "no_changes"
+        else:
+            status, fail = "failed", fail or "cut short: tools denied"
+    elif (empty or cut) and rc == 0:  # a write job with a worktree is judged by its diff instead (above)
         status, fail = "failed", "empty answer" if empty else "cut short: tools denied"
     else:
         status = "done" if rc == 0 else "failed"
+    reason = results.failure_reason(rc, m["timeout_s"], procs.paused_seconds(jd)) if rc else None
+    if reason:
+        m["reason"] = reason
+    elif status == "partial" and cut:
+        m["reason"] = "the sandbox refused commands"
+    if m["worktree"] and m.get("commit") and status == "done":
+        r = worktrees.commit(m["worktree"], _commit_message(m, answer))
+        m["committed"] = r.get("committed")
+        if r.get("error"):
+            notes.append("commit failed: " + r["error"])
+    if m["worktree"]:
+        m["git"] = worktrees.info(m["worktree"], m.get("base"))
+    if notes:
+        m["note"] = "; ".join(notes)
     _finish(m, status, rc, delta, fail if status == "failed" else None)
 
 
@@ -460,9 +554,12 @@ def refuse_nested():
         _die(3, "nested delegation refused: lanes run is not allowed inside a lanes worker")
 
 
-def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend, timeout_s, meta, add_dirs=()):
+def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend, timeout_s, meta, add_dirs=(),
+              commit=None, priority=None):
     """Validate, prepare jobs/<id>/ (and a worktree for write jobs), then run it (inline, or detached
-    when bg). Refusals exit with a code: 3 nested, 4 spend approval, 2 unavailable / no git repo."""
+    when bg). Refusals exit with a code: 3 nested, 4 spend approval, 2 unavailable / no git repo.
+    commit: None, True or a message; a write job that ends `done` is then committed by lanes itself (outside the
+    worker's sandbox, hooks off). priority: None or "below-normal" for the CLI and everything it starts."""
     refuse_nested()
     adapters, cfg = load_adapters(), state.load_config()
     a = adapters.get(lane["cli"])
@@ -475,6 +572,8 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
         _die(2, f"lane not in discovered access for {lane['pool']}")
     if mode != "read" and not (worktree or resume):
         _die(2, "write jobs need --worktree")
+    if commit and mode == "read":
+        _die(2, "--commit is for write jobs")
     if pool["billing"] in ("api", "unknown") and not allow_spend:
         _die(4, f"approval needed: {lane['pool']} is {pool['billing']}-billed")
     now = time.time()
@@ -513,7 +612,7 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
         jid = state.new_job_id()
         jd = state.job_dir(jid)
         os.chmod(jd, 0o700)
-        wt = branch = snap = None
+        wt = branch = snap = base = None
         made_wt = False
         try:
             if use_wt:
@@ -528,9 +627,11 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
                         _die(2, "git worktree add failed (does the repo have a commit?)")
                     made_wt = True
                 snap = _snapshot(wt)
+                # base: what the worktree branched from, kept across --resume so `base..head` is the lane's work
+                base = ((_load_meta(resume) or {}).get("base") if resume else None) or worktrees.info(wt).get("head")
             prompt = compat.read_prompt(prompt_file)
             writable = extra if mode != "read" else []
-            _put(jd / "prompt.txt", preamble(writable) + "\n\n" + prompt)
+            _put(jd / "prompt.txt", preamble(writable, write=mode != "read") + "\n\n" + prompt)
             if lane["cli"] == "agy":
                 out = outside_paths(prompt, [str(wt or cwd), *extra])
                 if out:
@@ -545,7 +646,9 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
                         "mode": mode, "tier": meta.get("tier"), "kind": meta.get("kind"),
                         "task": state.redact(str(meta.get("task") or ""))[:120], "cwd": str(wt or cwd),
                         "worktree": str(wt) if wt else None, "branch": branch, "snap": snap, "resume_of": resume,
-                        "add_dirs": extra, "started": time.time(), "timeout_s": timeout_s, "est_cost": est})
+                        "add_dirs": extra, "started": time.time(), "timeout_s": timeout_s, "est_cost": est,
+                        "base": base, "lane": Path(wt).name if wt else None, "commit": commit,
+                        "priority": priority})
         except GitFailed as e:
             _rollback(jd, cwd, wt if made_wt else None, branch)
             _die(2, str(e))

@@ -89,6 +89,12 @@ Ask about each, explain the trade-off, and write `~/.config/lanes/config.json` o
   helps when the agent has so many skills that it sees `lanes` by name only. Recommend turning it on.
 - `agent_guard` (default `false`): in Claude Code, refuses an `Agent`/`Task` call that does not name both `model` and `effort`,
   and tells the agent what to pass. Forks are exempt. Turn it on if they want The Rule enforced, not just taught.
+- `commit` (default `false`): a write job that ends `done` is committed by lanes in its worktree (hooks off), as with
+  `lanes run --commit`. Saves the lead a commit per lane; the lead still reads `git diff <base>` before merging.
+- `priority` (default none): `"below-normal"` runs every lane's CLI and its children at lower CPU priority. Suggest it
+  when they run games, benchmarks or measurements next to lanes.
+- `timeouts` (default `{}`): default `--timeout` seconds per `"cli:kind"`, `"cli"` or `"kind"`, e.g.
+  `{"codex:write": 3600}` for long builds. Without it a lane stops after 1800 s.
 
 The prompt hint also works in harnesses whose prompt-submit hook passes the prompt as `prompt` in its stdin JSON and
 adds the hook's output to the context (Codex, Qwen and Kimi `UserPromptSubmit`). If the user wants it there, register
