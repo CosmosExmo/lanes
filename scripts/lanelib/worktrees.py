@@ -3,6 +3,7 @@ import contextlib
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path, PurePosixPath
 
@@ -233,7 +234,10 @@ def _staged_link(wt, linked, head, index, gitlinks, gitdir):
         link = Path(wt) / path
         if mode == "120000" and link.is_symlink():
             target = _output(_git(wt, "cat-file", "blob", oid, gitdir=gitdir))
-            if os.readlink(link) == target:
+            actual = os.readlink(link)
+            if compat.WINDOWS:  # Git for Windows writes the target with backslashes
+                actual, target = actual.replace("\\", "/"), target.replace("\\", "/")
+            if actual == target:
                 continue
         candidates.append(path)
     if not candidates:
@@ -245,8 +249,10 @@ def _staged_link(wt, linked, head, index, gitlinks, gitdir):
         _output(ignored)
     excluded = set(ignored.stdout.split("\0"))
     tracked_dirs = {parent.as_posix() for entry in index for parent in PurePosixPath(entry).parents}
-    return next((path for path in candidates if f"./{path}" not in excluded or path in index or path in tracked_dirs),
-                None)
+    # Windows and macOS filesystems ignore case: an ignored `Foo` link would still replace tracked `foo`
+    fold = (lambda x: x.casefold()) if compat.WINDOWS or sys.platform == "darwin" else (lambda x: x)
+    tracked = {fold(x) for x in (*index, *tracked_dirs)}
+    return next((path for path in candidates if f"./{path}" not in excluded or fold(path) in tracked), None)
 
 
 def _stage(wt, indexed_gitlinks, gitdir):
@@ -424,9 +430,17 @@ def main_branch(wt, gitdir=None, repo=None, untrusted=()):
     return branch.removeprefix("refs/heads/")
 
 
+def _canonical(path):
+    """Resolved path (Git for Windows may report 8.3 short names), or the absolute one if it cannot be resolved."""
+    try:
+        return Path(path).resolve()
+    except (OSError, RuntimeError):
+        return Path(os.path.abspath(path))
+
+
 def _registration(wt, entries):
-    return next((entry for entry in entries if entry.get("worktree")
-                 and Path(os.path.abspath(entry["worktree"])) == wt), {})
+    wt = _canonical(wt)
+    return next((entry for entry in entries if entry.get("worktree") and _canonical(entry["worktree"]) == wt), {})
 
 
 def _make_writable(path):
@@ -467,7 +481,7 @@ def _remove(repo, root, wt):
     if removed.returncode:
         main, entries = _registrations(repo)
         entry = _registration(wt, entries)
-        if Path(os.path.abspath(main["worktree"])) == wt or "locked" in entry:
+        if _canonical(main["worktree"]) == _canonical(wt) or "locked" in entry:
             raise OSError(_error(removed))
         if entry:
             if "validation failed, cannot remove working tree" in removed.stderr:
@@ -484,6 +498,16 @@ def _remove(repo, root, wt):
     _output(_invoke(repo, "worktree", "prune"))
 
 
+def _populated_submodules(wt, gitdir):
+    """Indexed gitlinks with a checkout inside; without a readable index, any nested `.git` (links not followed)."""
+    try:
+        return [path for path, (mode, _) in _index_entries(wt, gitdir).items()
+                if mode == "160000" and (wt / path / ".git").exists()]
+    except OSError:
+        return [entry.relative_to(wt).as_posix() for entry, linked in _walk(wt, skip_git=True)
+                if not linked and entry.name == ".git"]
+
+
 def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
     """Classify finished cache worktrees, optionally remove them, and return outcomes for the caller."""
     root = Path(cache_dir).resolve() / "worktrees"
@@ -498,6 +522,8 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
             wt = path.resolve(strict=True)
             if wt.parent != root or compat.is_link(wt) or compat.is_link(path):
                 continue
+        except FileNotFoundError:  # already removed (by an earlier gc or by hand): nothing to report
+            continue
         except (OSError, RuntimeError, TypeError, ValueError) as e:
             wt = str(stored)
             error = f"could not resolve worktree path: {_message(str(e))}"
@@ -524,7 +550,9 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
             if not branch:
                 raise OSError("worktree has no checked-out branch")
             row["branch"] = branch.removeprefix("refs/heads/")
-            dest = main.get("branch") if target is None else target
+            # merged into the branch of the checkout the lead ran lanes from (recorded `repo`), else the main checkout's
+            lead = _registration(repo, entries) if repo else {}
+            dest = (lead.get("branch") or main.get("branch")) if target is None else target
             if not dest:
                 raise OSError("main worktree has no current branch; supply a target")
             landed = _merged(branch, dest, repo)
@@ -538,6 +566,10 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
                     raise OSError("merged, but the worktree has uncommitted changes; kept")
             if "locked" in entry:
                 raise OSError("worktree is locked")
+            # lanes' git ignores submodules, so work inside a populated one is invisible to the dirty check
+            populated = _populated_submodules(wt, gitdir)
+            if populated:
+                raise OSError(f"has a populated submodule ({populated[0]}); remove it by hand; kept")
             if not dry_run:
                 _remove(repo, root, wt)
             row["action"], row["outcome"] = ("removed:merged", "used") if landed else ("removed:unmerged", "wasted")

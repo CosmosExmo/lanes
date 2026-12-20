@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.5.0 — unreleased
+## 2.5.0 — 2026-12-20
 
 Fixes from real use on Windows (Claude Code lead, codex write lanes, agy reviews, 16-20 Dec 2026).
 

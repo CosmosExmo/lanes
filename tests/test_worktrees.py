@@ -547,12 +547,10 @@ class WorktreeCase(unittest.TestCase):
                          (str(self.worktrees / wt.name), "removed:unmerged", None))
         self.assertFalse(wt.exists())
 
-    def test_gc_keeps_unresolvable_worktree_with_error(self):
-        path = self.worktrees / "missing"
+    def test_gc_skips_a_worktree_that_is_already_gone(self):
+        path = self.worktrees / "missing"  # removed by an earlier gc or by hand: no row, no error, no git
         with mock.patch.object(worktrees, "_invoke", side_effect=AssertionError("unexpected Git call")):
-            row, = worktrees.gc(self.cache, [self.job(path)], unmerged=True)
-        self.assertEqual((row["worktree"], row["action"], row["outcome"]), (str(path), "kept", None))
-        self.assertIn("could not resolve worktree path", row["error"])
+            self.assertEqual(worktrees.gc(self.cache, [self.job(path)], unmerged=True), [])
 
     def test_remove_deletes_readonly_leftovers_and_prunes_remaining_registration(self):
         wt = self.lane("registered-leftovers")
@@ -641,3 +639,32 @@ class WorktreeCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    # ---- third review round: lead branch as gc target, populated submodules
+
+    def test_gc_target_is_the_branch_of_the_recorded_lead_checkout(self):
+        lead = self.tmp / "lead"
+        self.git(self.repo, "worktree", "add", "-b", "feature", str(lead), "HEAD")
+        wt = self.lane("into-feature")
+        self.save(wt, "f.txt", "x")
+        self.git(lead, "merge", "-q", "--no-edit", f"lanes/{wt.name}")  # merged into feature, not into main
+        job = dict(self.job(wt), repo=str(lead), gitdir=worktrees.admin_dir(wt))
+        row, = worktrees.gc(self.cache, [job])
+        self.assertEqual((row["action"], row["outcome"]), ("removed:merged", "used"))
+
+    def test_gc_keeps_a_merged_worktree_with_a_populated_submodule(self):
+        wt = self.lane("with-sub")
+        self.save(wt, "f.txt", "x")
+        sub = wt / "sub"
+        sub.mkdir()
+        self.git(sub, "init", "-q")
+        (sub / "a").write_text("work only here")
+        self.git(sub, "add", "a")
+        self.git(sub, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "s")
+        self.git(wt, "update-index", "--add", "--cacheinfo", f"160000,{self.git(sub, 'rev-parse', 'HEAD')},sub")
+        self.git(wt, "commit", "-qm", "add gitlink")
+        self.git(self.repo, "merge", "-q", "--no-edit", f"lanes/{wt.name}")
+        row, = worktrees.gc(self.cache, [self.pinned_job(wt)])
+        self.assertEqual(row["action"], "kept")
+        self.assertIn("populated submodule", row["error"])
+        self.assertTrue((sub / "a").exists())

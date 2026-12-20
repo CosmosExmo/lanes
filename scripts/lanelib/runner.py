@@ -346,6 +346,7 @@ def _spawn(spec, m, env, timeout_s):
                         _put(jd / "pid", str(p.pid))  # `lanes ps`/`pause` and outside tools find the CLI's tree here
                     except OSError:  # without the record nobody could pause or reap it: stop it now
                         _kill(p)
+                        m["state_error"] = True
                         return 125
                 return _wait_unpaused(p, jd, timeout_s)  # Ctrl-C must reach us while we wait
             except subprocess.TimeoutExpired:
@@ -537,7 +538,9 @@ def _execute(m):
         status, fail = "failed", "empty answer" if empty else "cut short: tools denied"
     else:
         status = "done" if rc == 0 else "failed"
-    reason = ("could not record the job's state (disk full or meta.json locked)" if rc == 125 else
+    if m.pop("state_error", None):
+        status, fail = "failed", "could not record the job's state (disk full or meta.json locked)"
+    reason = (fail if status == "failed" and fail and fail.startswith("could not record") else
               results.failure_reason(rc, m["timeout_s"], procs.paused_seconds(jd)) if rc else None)
     if reason:
         m["reason"] = reason
