@@ -377,14 +377,20 @@ def sync(wt, onto, gitdir=None, untrusted=()):
     return result
 
 
+def _rgit(common, *args, timeout=_TIMEOUT):
+    """Repository-level git (refs, history, worktree list) on the repo's own git dir, which no worker can write:
+    never through a checkout, whose `.git` file a worker may have rewritten."""
+    return _invoke(common, *args, gitdir=str(common), timeout=timeout)
+
+
 def _merged(wt_branch, target, repo):
     head, dest = _rev(repo, wt_branch), _rev(repo, target)
     ref = wt_branch if wt_branch.startswith("refs/heads/") else f"refs/heads/{wt_branch}"
-    log = _output(_invoke(repo, "reflog", "show", "--format=%H%x00%gs", ref, "--"))
+    log = _output(_rgit(repo, "reflog", "show", "--format=%H%x00%gs", ref, "--"))
     # Lanes creates its branch from the then-current HEAD. The target might have advanced since.
     if any(line.startswith(head + "\0branch: Created from ") for line in log.splitlines()):
         return False
-    ancestor = _invoke(repo, "merge-base", "--is-ancestor", head, dest)
+    ancestor = _rgit(repo, "merge-base", "--is-ancestor", head, dest)
     if ancestor.returncode == 0:
         return True
     if ancestor.returncode != 1:
@@ -396,8 +402,11 @@ def _landed(head, dest, repo):
     """True when every file the lane changed since the merge base is byte-identical (same blob and mode) in the
     target, or deleted there too: the lane's work is in the target even if it came by squash or cherry-pick.
     `git cherry` is not used: its patch ids ignore whitespace, so a different change could pass for the same one."""
-    base = _output(_invoke(repo, "merge-base", head, dest)).strip()
-    fields = _output(_invoke(repo, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, head)).split("\0")
+    bases = _output(_rgit(repo, "merge-base", "--all", head, dest)).split()
+    if len(bases) != 1:  # criss-cross history: one base could hide a conflict resolution that did not land
+        return False
+    # diff-tree compares the two trees only, gitlink (submodule pointer) changes included
+    fields = _output(_rgit(repo, "diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", bases[0], head)).split("\0")
     changes = {}
     for header, path in zip(fields[::2], fields[1::2]):
         if not header.startswith(":"):
@@ -407,7 +416,7 @@ def _landed(head, dest, repo):
     if not changes:
         return False  # nothing to have landed
     tree = {}
-    for record in filter(None, _output(_invoke(repo, "ls-tree", "-r", "-z", "--full-tree", dest)).split("\0")):
+    for record in filter(None, _output(_rgit(repo, "ls-tree", "-r", "-z", "--full-tree", dest)).split("\0")):
         meta, path = record.split("\t", 1)
         mode, _, oid = meta.split()
         tree[path] = (mode, oid)
@@ -422,13 +431,14 @@ def merged(wt_branch, target, repo):
     the target has not changed those files again). A branch still at its creation tip, or unreadable, is not merged.
     """
     try:
-        return _merged(wt_branch, target, repo)
+        common = Path(repo) if (Path(repo) / "HEAD").is_file() else Path(repo) / ".git"  # a git dir or a checkout
+        return _merged(wt_branch, target, common)
     except (OSError, ValueError):
         return False
 
 
 def _registrations(repo):
-    listing = _output(_invoke(repo, "worktree", "list", "--porcelain", "-z"))
+    listing = _output(_rgit(repo, "worktree", "list", "--porcelain", "-z"))
     entries = []
     for block in listing.rstrip("\0").split("\0\0"):
         entry = {}
@@ -444,11 +454,15 @@ def _registrations(repo):
 
 def main_branch(wt, gitdir=None, repo=None, untrusted=()):
     """The branch the repo's main checkout has checked out (what `lanes sync` merges by default)."""
-    if repo is None:
-        gitdir = _admin_dir(wt, untrusted) if gitdir is None else gitdir
-        repo = _common(wt, gitdir)
-    main, _ = _registrations(repo)
-    branch = main.get("branch")
+    if gitdir is not None:
+        common = Path(gitdir).parent.parent
+    elif repo is not None:  # the lead's own checkout, recorded by lanes
+        common = Path(_output(_invoke(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")).strip())
+    else:
+        common = Path(_admin_dir(wt, untrusted)).parent.parent
+    main, entries = _registrations(common)
+    lead = _registration(repo, [main, *entries]) if repo and _canonical(repo) != _canonical(wt) else {}
+    branch = lead.get("branch") or main.get("branch")
     if not branch:
         raise OSError("the main checkout has no current branch; pass --onto")
     return branch.removeprefix("refs/heads/")
@@ -494,32 +508,19 @@ def _delete_tree(wt):
             path.unlink()
 
 
-def _remove(repo, root, wt, gitdir=None):
+def _remove(common, root, wt, gitdir):
+    """Delete a lane worktree without asking git to look inside it (git would follow its `.git` file): links are
+    removed without being followed, the rest bottom-up, then only this lane's own admin dir is dropped."""
     if wt.parent != root or compat.is_link(wt) or wt.resolve() != wt:
         raise OSError("worktree path changed before removal")
     for entry, linked in _walk(wt, prepare=_make_writable):
         if linked:
             compat.remove_link(entry)
-    removed = _invoke(repo, "worktree", "remove", "--force", str(wt))
-    retry = False
-    if removed.returncode:
-        main, entries = _registrations(repo)
-        entry = _registration(wt, entries)
-        if _canonical(main["worktree"]) == _canonical(wt) or "locked" in entry:
-            raise OSError(_error(removed))
-        if entry:
-            if "validation failed, cannot remove working tree" in removed.stderr:
-                # Git can remove the trusted registration once the invalid gitfile is gone.
-                retry = True
-            elif "failed to delete" not in removed.stderr:
-                raise OSError(_error(removed))
     if compat.is_link(wt) or wt.resolve() != wt:
         raise OSError("worktree path changed before removal")
     if wt.exists():
         _delete_tree(wt)
-    if retry:
-        _output(_invoke(repo, "worktree", "remove", "--force", str(wt)))
-    _drop_registration(repo, wt, gitdir)
+    _drop_registration(common, wt, gitdir)
 
 
 def _drop_registration(repo, wt, gitdir):
@@ -528,7 +529,7 @@ def _drop_registration(repo, wt, gitdir):
     if not gitdir:
         return
     admin = Path(gitdir)
-    common = _canonical(Path(_output(_invoke(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")).strip()))
+    common = _canonical(repo)
     if not admin.exists() or _canonical(admin).parent != common / "worktrees" or compat.is_link(admin):
         return
     try:
@@ -540,10 +541,20 @@ def _drop_registration(repo, wt, gitdir):
 
 
 def _nested_repos(wt):
-    """Every `.git` below the worktree root (populated submodules, clones, `git init` in an ignored dir), found
-    without following links: lanes' git ignores them, so their work would be invisible to the dirty check."""
-    return [entry.relative_to(wt).as_posix() for entry, linked in _walk(wt, skip_git=True)
-            if not linked and entry.name == ".git"]
+    """Git data lanes' pinned git cannot see, found without following links: a root `.git` that is not the plain
+    gitfile git wrote (a worker could have committed into its own repo there), any `.git` below the root (submodule
+    checkouts, clones, `git init` in an ignored dir) and bare repositories (HEAD + objects + refs)."""
+    root = Path(wt) / ".git"
+    found = [".git"] if compat.is_link(root) or (root.exists() and not root.is_file()) else []
+    for entry, linked in _walk(wt, skip_git=True):
+        if linked:
+            continue
+        name = entry.name.casefold() if compat.WINDOWS or sys.platform == "darwin" else entry.name
+        if name == ".git":  # Windows and macOS find `.GIT` too
+            found.append(entry.relative_to(wt).as_posix())
+        elif entry.is_dir() and (entry / "HEAD").is_file() and (entry / "objects").is_dir() and (entry / "refs").is_dir():
+            found.append(entry.relative_to(wt).as_posix())
+    return found
 
 
 def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
@@ -581,26 +592,29 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
             if not gitdir:
                 untrusted = [path for job in group for path in job.get("add_dirs") or ()]
                 gitdir = _admin_dir(wt, untrusted)
-            main, entries = _registrations(repo or _common(wt, gitdir))
-            repo = repo or main["worktree"]
+            common = Path(gitdir).parent.parent  # <repo>/.git: every repository-level call goes here
+            main, entries = _registrations(common)
             entry = _registration(wt, entries)
             branch = branch or entry.get("branch")
             if not branch:
                 raise OSError("worktree has no checked-out branch")
             row["branch"] = branch.removeprefix("refs/heads/")
             # merged into the branch of the checkout the lead ran lanes from (recorded `repo`), else the main checkout's
-            lead = _registration(repo, entries) if repo and _canonical(repo) != _canonical(wt) else {}
+            lead = _registration(repo, [main, *entries]) if repo and _canonical(repo) != _canonical(wt) else {}
             dest = (lead.get("branch") or main.get("branch")) if target is None else target
             if not dest:
                 raise OSError("main worktree has no current branch; supply a target")
-            if dest.removeprefix("refs/heads/") == row["branch"]:
-                raise OSError("the target is the lane's own branch; pass --target")
-            landed = _merged(branch, dest, repo)
+            dest = dest.removeprefix("refs/heads/")
+            # the target must be a real branch other than the lane's: `lanes/x~0` would make a lane its own target
+            is_ref = any(not _rgit(common, "show-ref", "--verify", "--quiet", f"refs/{kind}/{dest}").returncode
+                         for kind in ("heads", "tags"))
+            if dest == row["branch"] or not is_ref:
+                raise OSError(f"target {dest!r} is not a branch or tag other than the lane's own; pass --target REF")
+            landed = _merged(branch, dest, common)
             if not landed and not unmerged:
                 continue
             dirty = info(wt, gitdir=gitdir)["dirty_files"]  # --unmerged too: uncommitted work is never removed
-            leftover = dirty is None and gitdir and not Path(gitdir).exists()  # a removal git left half done
-            if dirty is None and not leftover:
+            if dirty is None:  # cannot tell (admin dir gone, git failed): keep, never guess
                 raise OSError("could not verify the worktree is clean; kept")
             if dirty:
                 raise OSError("the worktree has uncommitted changes; kept (commit or discard them first)")
@@ -611,10 +625,10 @@ def gc(cache_dir, jobs, target=None, unmerged=False, dry_run=False):
             if nested:
                 raise OSError(f"holds a nested git repository ({nested[0]}); remove it by hand; kept")
             if not dry_run:
-                _remove(repo, root, wt, gitdir)
+                _remove(common, root, wt, gitdir)
             row["action"], row["outcome"] = ("removed:merged", "used") if landed else ("removed:unmerged", "wasted")
             if not dry_run:
-                _output(_invoke(repo, "branch", "-D", "--", row["branch"]))
+                _output(_rgit(common, "branch", "-D", "--", row["branch"]))
         except (OSError, ValueError) as e:
             row["error"] = _message(str(e))
     return results

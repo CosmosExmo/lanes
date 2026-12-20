@@ -280,7 +280,7 @@ class WorktreeCase(unittest.TestCase):
             "committed": None, "files": 0, "error": "worktree has a link: child/redirect",
         })
         self.assertEqual(self.git(wt, "rev-parse", "HEAD"), self.base)
-        worktrees._remove(self.repo, self.worktrees, wt)
+        worktrees._remove(self.repo / ".git", self.worktrees, wt, worktrees.admin_dir(wt))
         self.assertFalse(wt.exists())
         self.assertEqual(marker.read_text(), "preserve")
 
@@ -578,7 +578,7 @@ class WorktreeCase(unittest.TestCase):
             return original_git(repo, *args, **kwargs)
 
         with mock.patch.object(worktrees, "_invoke", side_effect=leave_registered):
-            worktrees._remove(self.repo, self.worktrees, wt, str(gitdir))
+            worktrees._remove(self.repo / ".git", self.worktrees, wt, str(gitdir))
         self.assertFalse(wt.exists())
         self.assertFalse(gitdir.exists())
 
@@ -629,7 +629,7 @@ class WorktreeCase(unittest.TestCase):
         self.assertEqual((row["action"], row["error"]), ("removed:merged", None))
         self.assertFalse(wt.exists())
 
-    def test_gc_removes_unregistered_worktree_and_branch_from_metadata(self):
+    def test_gc_keeps_a_worktree_whose_registration_is_gone(self):
         wt = self.lane("unregistered")
         meta = self.pinned_job(wt)
         saved = self.tmp / "saved"
@@ -637,14 +637,13 @@ class WorktreeCase(unittest.TestCase):
         self.git(self.repo, "worktree", "prune", "--expire", "now")
         saved.rename(wt)
         self.assertFalse(Path(meta["gitdir"]).exists())
+        (wt / "draft.txt").write_text("may be the only copy", encoding="utf-8")
         row = worktrees.gc(self.cache, [meta], unmerged=True)[0]
-        self.assertEqual((row["action"], row["error"]), ("removed:unmerged", None))
-        self.assertFalse(wt.exists())
-        self.assertNotIn(meta["branch"], self.git(self.repo, "branch", "--format=%(refname:short)").splitlines())
+        # cleanliness cannot be checked without the admin dir: keep it rather than guess (final review)
+        self.assertEqual(row["action"], "kept")
+        self.assertIn("could not verify", row["error"])
+        self.assertTrue((wt / "draft.txt").exists())
 
-
-if __name__ == "__main__":
-    unittest.main()
 
     # ---- third review round: lead branch as gc target, populated submodules
 
@@ -672,7 +671,7 @@ if __name__ == "__main__":
         self.git(self.repo, "merge", "-q", "--no-edit", f"lanes/{wt.name}")
         row, = worktrees.gc(self.cache, [self.pinned_job(wt)])
         self.assertEqual(row["action"], "kept")
-        self.assertIn("populated submodule", row["error"])
+        self.assertIn("nested git repository", row["error"])
         self.assertTrue((sub / "a").exists())
 
     # ---- final review: gc only deletes work that is provably elsewhere
@@ -715,3 +714,38 @@ if __name__ == "__main__":
         self.assertEqual(row["action"], "kept")
         self.assertIn("nested git repository", row["error"])
         self.assertTrue(nested.exists())
+
+
+    def test_landed_counts_submodule_pointer_changes(self):
+        wt = self.lane("gitlink")
+        sha = self.git(self.repo, "rev-parse", "HEAD")
+        (wt / "f.txt").write_text("x", encoding="utf-8")
+        self.git(wt, "add", "f.txt")
+        self.git(wt, "update-index", "--add", "--cacheinfo", f"160000,{sha},sub")
+        self.git(wt, "commit", "-qm", "file and pointer")
+        (self.repo / "f.txt").write_text("x", encoding="utf-8")  # the target takes the file only
+        self.git(self.repo, "add", "f.txt")
+        self.git(self.repo, "commit", "-qm", "file only")
+        self.assertFalse(worktrees.merged(f"lanes/{wt.name}", "main", self.repo))
+
+    def test_gc_refuses_an_alias_of_the_lane_branch_as_target(self):
+        wt = self.lane("alias")
+        self.save(wt, "a.txt", "work")
+        row, = worktrees.gc(self.cache, [self.pinned_job(wt)], target=f"lanes/{wt.name}~0", unmerged=True)
+        self.assertEqual(row["action"], "kept")
+        self.assertTrue((wt / "a.txt").exists())
+
+    def test_gc_keeps_a_worktree_whose_root_git_became_a_directory(self):
+        wt = self.lane("rootgit")
+        self.save(wt, "a.txt", "x")
+        self.git(self.repo, "merge", "-q", "--no-edit", f"lanes/{wt.name}")
+        job = self.pinned_job(wt)
+        (wt / ".git").unlink()
+        self.git(wt, "init", "-q")  # the worker's own repository in place of the gitfile
+        row, = worktrees.gc(self.cache, [job])
+        self.assertEqual(row["action"], "kept")
+        self.assertTrue((wt / ".git").is_dir())
+
+
+if __name__ == "__main__":
+    unittest.main()
