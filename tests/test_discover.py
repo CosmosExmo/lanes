@@ -678,7 +678,7 @@ class Misc(Base):
             self.assertTrue(set(m["tiers"]) <= {"T0", "T1", "T2"})
             self.assertTrue(set(m["strengths"]) <= {"code", "review", "research", "plan", "docs", "ui"})
         self.assertEqual({m["pool"] for m in caps if m["pattern"].startswith("claude-")},
-                         {"google:claude-gpt", "cursor"})
+                         {"google:claude-gpt"})
         self.assertEqual([m["pattern"] for m in caps if m["pool"] == "anthropic"], ["haiku", "sonnet", "opus", "fable"])
         cursor = [m for m in caps if m["pool"] == "cursor"]  # I7: cursor's `auto` is the cheap default, first
         self.assertEqual((cursor[0]["pattern"], cursor[0]["tiers"], cursor[0]["strengths"]),
@@ -722,6 +722,8 @@ class Misc(Base):
         self.assertEqual(tiers("zai", "glm-5.3-flashx"), ["T0"])
         self.assertEqual(tiers("google:claude-gpt", "claude-opus-5-5-high"), ["T2"])
         self.assertEqual(tiers("cursor", "gemini-4-neon"), [])
+        for third_party in ("claude-sonnet-5-6", "claude-opus-5-6", "gpt-6-sol-high"):
+            self.assertEqual(tiers("cursor", third_party), [], third_party)  # billed from prepaid credit
         self.assertEqual(tiers("kimi", "k3.1"), ["T1", "T2"])
         for ctx in ("k3-256k", "k3-256k-thinking"):
             self.assertEqual(tiers("kimi", ctx), [], ctx)  # 256 would outrank k3.1-pro as a version

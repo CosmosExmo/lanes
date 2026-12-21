@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.1 — 2026-12-22
+
+- Cursor no longer routes Claude Sonnet or GPT Sol. On Cursor's current plans these third-party models are billed
+  from prepaid credit from the first request, so a lane could spend money without asking. Cursor's T0/T1 lanes
+  (Auto, Composer) are unchanged, and Cursor no longer takes T2 jobs.
+
 ## 2.5.0 — 2026-12-20
 
 Fixes from real use on Windows (Claude Code lead, codex write lanes, agy reviews, 16-20 Dec 2026).
