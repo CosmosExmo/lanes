@@ -28,8 +28,6 @@
 
     {"pattern": "auto", "pool": "cursor", "cli": "cursor", "tiers": ["T0", "T1"], "strengths": ["code", "research"]},
     {"pattern": "composer-*", "pool": "cursor", "cli": "cursor", "tiers": ["T0", "T1"], "strengths": ["code"]},
-    {"pattern": "claude-sonnet-*", "pool": "cursor", "cli": "cursor", "tiers": ["T1", "T2"], "strengths": ["code", "review"]},
-    {"pattern": "gpt-*-sol*", "pool": "cursor", "cli": "cursor", "tiers": ["T2"], "strengths": ["review"]},
     {"pattern": "*", "pool": "cursor", "cli": "cursor", "tiers": [], "strengths": []},
 
     {"pattern": "kimi-for-coding-highspeed*", "pool": "kimi", "cli": "kimi", "tiers": ["T0"], "strengths": []},
