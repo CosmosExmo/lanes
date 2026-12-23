@@ -30,9 +30,10 @@
     {"pattern": "composer-*", "pool": "cursor", "cli": "cursor", "tiers": ["T0", "T1"], "strengths": ["code"]},
     {"pattern": "*", "pool": "cursor", "cli": "cursor", "tiers": [], "strengths": []},
 
+    {"pattern": "k[0-9]*-[0-9][0-9][0-9]k*", "pool": "kimi", "cli": "kimi", "tiers": [], "strengths": []},
+    {"pattern": "k[0-9]*-flash*", "pool": "kimi", "cli": "kimi", "tiers": ["T0"], "strengths": []},
     {"pattern": "kimi-for-coding-highspeed*", "pool": "kimi", "cli": "kimi", "tiers": ["T0"], "strengths": []},
     {"pattern": "kimi-for-coding*", "pool": "kimi", "cli": "kimi", "tiers": ["T1"], "strengths": ["code"]},
-    {"pattern": "k[0-9]*-[0-9][0-9][0-9]k*", "pool": "kimi", "cli": "kimi", "tiers": [], "strengths": []},
     {"pattern": "k[0-9]*", "pool": "kimi", "cli": "kimi", "tiers": ["T1", "T2"], "strengths": ["code", "review"]},
 
     {"pattern": "glm-*-flash*", "pool": "zai", "cli": "opencode", "tiers": ["T0"], "strengths": []},

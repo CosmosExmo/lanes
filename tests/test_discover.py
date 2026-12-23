@@ -730,6 +730,7 @@ class Misc(Base):
         self.assertEqual(tiers("kimi", "k3.1-2-think"), ["T1", "T2"])  # a "-2...k" slug is no context variant
         self.assertEqual(tiers("kimi", "k3.1-pro-highspeed"), ["T1", "T2"])
         self.assertEqual(tiers("kimi", "kimi-for-coding-highspeed"), ["T0"])
+        self.assertEqual(tiers("kimi", "k3.2-flash"), ["T0"])  # fast, cost-efficient: never outranks k3.1-pro
         self.assertEqual(tiers("zai", "glm-5.4"), ["T1"])
         self.assertEqual(tiers("xai", "grok-4.7"), ["T1"])
         self.assertEqual(tiers("xai", "grok-4.3"), ["T0"])

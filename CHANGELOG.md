@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.2 — 2026-12-23
+
+- Kimi K3.2 Flash (`k3.2-flash`) is now routed as a T0 model, ahead of K2.7 Code HighSpeed. Before this, its higher
+  version number made lanes pick it for T1 and T2 jobs instead of K3.1 Pro.
+
 ## 2.5.1 — 2026-12-22
 
 - Cursor no longer routes Claude Sonnet or GPT Sol. On Cursor's current plans these third-party models are billed
