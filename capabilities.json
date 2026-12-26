@@ -49,7 +49,14 @@
     {"pattern": "grok-4.3*", "pool": "xai", "cli": "pi", "tiers": ["T0"], "strengths": []},
     {"pattern": "grok-*", "pool": "xai", "cli": "pi", "tiers": ["T1"], "strengths": ["research"]},
 
+    {"pattern": "qwen*image*", "pool": "qwen", "cli": "qwen", "tiers": [], "strengths": []},
+    {"pattern": "qwen*audio*", "pool": "qwen", "cli": "qwen", "tiers": [], "strengths": []},
+    {"pattern": "qwen*tts*", "pool": "qwen", "cli": "qwen", "tiers": [], "strengths": []},
+    {"pattern": "qwen*asr*", "pool": "qwen", "cli": "qwen", "tiers": [], "strengths": []},
+    {"pattern": "qwen*flash*", "pool": "qwen", "cli": "qwen", "tiers": ["T0"], "strengths": []},
     {"pattern": "qwen*coder*", "pool": "qwen", "cli": "qwen", "tiers": ["T1"], "strengths": ["code"]},
+    {"pattern": "qwen*-plus*", "pool": "qwen", "cli": "qwen", "tiers": ["T1"], "strengths": []},
+    {"pattern": "qwen*-max*", "pool": "qwen", "cli": "qwen", "tiers": ["T1", "T2"], "strengths": []},
     {"pattern": "qwen*", "pool": "qwen", "cli": "qwen", "tiers": ["T1"], "strengths": []}
   ]
 }
