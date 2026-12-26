@@ -707,6 +707,14 @@ class Misc(Base):
         self.assertEqual(tiers("google:gemini", "gemini-4-carbon-high"), ["T2"])  # strongest, $4/$20: never T1
         for he in ("gemini-helium-xhigh", "gemini-helium-low"):
             self.assertEqual(tiers("google:gemini", he), ["T0", "T1"], he)  # fast, cheaper than Hydrogen: not T2
+        self.assertEqual(tiers("qwen", "qwen3.8-flash"), ["T0"])  # fast, cheapest
+        self.assertEqual(tiers("qwen", "qwen3.7-plus"), ["T1"])  # mid
+        order = [r["pattern"] for r in pick.pool_rules(caps, "qwen")]
+        self.assertLess(order.index("qwen*coder*"), order.index("qwen*-max*"))  # T1 takes Coder or Plus before Max
+        self.assertLess(order.index("qwen*-plus*"), order.index("qwen*-max*"))
+        self.assertEqual(tiers("qwen", "qwen4-max"), ["T1", "T2"])  # flagship
+        for q in ("qwen-image-3.0-pro", "qwen-audio-3.0-asr-flash", "qwen3-tts-flash", "qwen3-asr-flash"):
+            self.assertEqual(tiers("qwen", q), [], q)  # image / speech models
         from lanelib.discover import Pool as P
         g = P("google:gemini", "agy", "usable", "subscription", False, [], [], "", NOW,
               [{"cli": "agy", "provider": None,

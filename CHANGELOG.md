@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.5.3 — 2026-12-26
+
+Lanes sees one Qwen model, the one set in Qwen Code's settings, so that model now decides which jobs Qwen takes:
+
+- A Flash model (such as `qwen3.8-flash`) takes T0 jobs instead of T1.
+- A Max model (such as `qwen4-max`) takes T2 jobs as well as T1. Qwen had no T2 lane before.
+- Coder and Plus models stay T1.
+- Qwen image and speech models are no longer routed.
+
 ## 2.5.2 — 2026-12-23
 
 - Kimi K3.2 Flash (`k3.2-flash`) is now routed as a T0 model, ahead of K2.7 Code HighSpeed. Before this, its higher
