@@ -149,7 +149,9 @@ def outside_paths(text, roots):
 
     def add(raw):
         p = raw.rstrip(".:")
-        if p not in found and not _inside(p, roots):
+        # roots come resolved, a prompt may name the same place through a symlink (macOS: /tmp, /var)
+        real = os.path.realpath(p) if p.startswith("/") and not compat.WINDOWS else p
+        if p not in found and not _inside(p, roots) and not _inside(real, roots):
             found.append(p)
     for m in _QUOTED.finditer(text):
         add(m.group(2))

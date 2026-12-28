@@ -1,6 +1,7 @@
 """compat: the platform seams. Runs on POSIX and Windows; Windows-only cases skip elsewhere."""
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -217,7 +218,10 @@ class CompatCase(unittest.TestCase):
         import _thread
         p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         self.addCleanup(lambda: (p.kill(), p.wait()))
-        threading.Timer(0.5, _thread.interrupt_main).start()
+        # POSIX needs the real signal: Python 3.15 blocks in kqueue/pidfd, which interrupt_main() does not wake
+        ctrl_c = _thread.interrupt_main if WIN else (
+            lambda: signal.pthread_kill(threading.main_thread().ident, signal.SIGINT))
+        threading.Timer(0.5, ctrl_c).start()
         t = time.monotonic()
         with self.assertRaises(KeyboardInterrupt):
             compat.wait(p, 20)

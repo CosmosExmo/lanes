@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.4 — 2026-12-28
+
+- The "agy reads only its working directory" warning no longer appears for a path that reaches the working directory or
+  an `--add-dir` directory through a symlink. On macOS this hit every path under `/tmp` and `/var`.
+- Tests: the Ctrl-C test sends a real signal, so it passes on Python 3.15.
+
 ## 2.5.3 — 2026-12-26
 
 Lanes sees one Qwen model, the one set in Qwen Code's settings, so that model now decides which jobs Qwen takes:
