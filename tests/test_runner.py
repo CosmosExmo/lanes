@@ -612,6 +612,15 @@ class AddDirTests(RunnerCase):
         self.assertEqual(runner.outside_paths(text, ["/work/wt", "/tmp/x"]), ["/home/u/n.txt", "/work/wt/../o.rs"])
         self.assertEqual(runner.outside_paths("E:\\b\\f.md", [r"E:\a", r"E:\b"]), [])  # extra roots count
 
+    @unittest.skipIf(_platform.WINDOWS, "symlinks need a privilege on Windows")
+    def test_outside_paths_through_a_symlink(self):
+        base = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, base, True)
+        (base / "real").mkdir()
+        (base / "link").symlink_to(base / "real")
+        text = f"read {base}/link/a.md and {base}/other/b.md"
+        self.assertEqual(runner.outside_paths(text, [str(base / "real")]), [f"{base}/other/b.md"])
+
     def test_agy_warning_goes_away_when_the_dir_is_granted(self):
         self.inv(P("google:gemini", "agy"))
         notes = Path(tempfile.mkdtemp())  # outside self.tmp (and so outside the cwd and the cache)
