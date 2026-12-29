@@ -91,7 +91,7 @@ class StateCase(unittest.TestCase):
         self.assertEqual(state.load_config(), {
             "cursor_read_quota": False, "agy_allow_shell": False,
             "orchestrator_reserve_pct": 3, "prompt_hint": False, "agent_guard": False,
-            "commit": False, "priority": None, "timeouts": {}})
+            "commit": False, "priority": None, "timeouts": {}, "audit": {}})
 
     def test_load_config_merges_file(self):
         with open(os.environ["LANES_CONFIG"], "w") as f:

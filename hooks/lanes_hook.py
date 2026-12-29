@@ -3,6 +3,7 @@
 
     lanes_hook.py hint    UserPromptSubmit: point the agent at the lanes skill on matching prompts
     lanes_hook.py guard   PreToolUse (Claude Code Agent/Task): refuse a spawn without model + effort
+    lanes_hook.py audit-claude|audit-codex   Opt-in independent review (never blocks)
 
 Reads the hook payload on stdin: Claude Code's own JSON, or a neutral envelope with the same
 `prompt` / `tool_name` / `tool_input` keys plus `harness`. Exit 0 = continue (stdout becomes
@@ -78,6 +79,25 @@ def guard(payload):
 
 def main(argv):
     mode = argv[1] if len(argv) > 1 else ""
+    if mode == "audit-worker":
+        from lanelib import audit
+        audit.worker(argv[2], argv[3])
+        return 0
+    if mode in ("audit-claude", "audit-codex"):
+        if os.environ.get("LANES_DEPTH"):
+            return 0
+        from lanelib import state
+        if not state.load_config().get("audit"):
+            return 0
+        from lanelib import audit
+        try:
+            data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+            message = audit.handle(mode[6:], data) if isinstance(data, dict) else None
+        except Exception:
+            message = "lanes audit could not process this event. Check lanes audit list."
+        if message:
+            print(json.dumps({"systemMessage": message}))
+        return 0
     if mode not in ("hint", "guard"):
         print("usage: lanes_hook.py hint|guard", file=sys.stderr)
         return 0

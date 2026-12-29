@@ -121,7 +121,9 @@ class ManifestCase(unittest.TestCase):
     def test_plugin_hooks_point_at_the_hook_script(self):
         hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]
         cmds = [h["command"] for ev in hooks.values() for m in ev for h in m["hooks"]]
-        self.assertEqual(len(cmds), 2)
+        self.assertEqual(len(cmds), 6)
+        for event in ("UserPromptSubmit", "Stop", "Interrupt", "StopFailure"):
+            self.assertEqual(sum("audit-claude" in h["command"] for g in hooks[event] for h in g["hooks"]), 1)
         for c in cmds:
             self.assertIn("${CLAUDE_PLUGIN_ROOT}/hooks/lanes_hook.py", c)
 

@@ -2,6 +2,7 @@
   "claude": {
     "bin": "claude",
     "verified_version": "2.1.353",
+    "audit_read": ["claude", "-p", "--safe-mode", "--restricted", "--strict-mcp-config", "--no-session-persistence", "--tools", "", "--model", "{model}", "--effort", "{effort}", "--permission-mode", "plan", "--output-format", "json"],
     "version_cmd": ["claude", "--version"],
     "help_cmd": ["claude", "--help"],
     "required_flags": ["--model", "--effort", "--permission-mode", "--output-format", "--disallowedTools"],
@@ -20,6 +21,7 @@
   "codex": {
     "bin": "codex",
     "verified_version": "0.177.4",
+    "audit_read": ["codex", "exec", "--ignore-user-config", "--disable", "shell_tool", "-m", "{model}", "-c", "model_reasoning_effort={effort}", "-s", "read-only", "--ephemeral", "--skip-git-repo-check", "-o", "{out}", "-"],
     "version_cmd": ["codex", "--version"],
     "help_cmd": ["codex", "exec", "--help"],
     "required_flags": ["--model", "--config", "--sandbox", "--ephemeral", "--skip-git-repo-check", "--output-last-message", "--add-dir"],

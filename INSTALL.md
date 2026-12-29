@@ -74,7 +74,7 @@ Show the planned links and ask for a yes. Then run `python3 scripts/lanes.py ins
   If a key already exists, append to it instead of replacing it. Show the user the exact change and apply it only after
   they confirm. If a harness does not match any of these, tell the user and skip it rather than guessing.
 - Claude Code: the repo has a `.claude-plugin/plugin.json`, so its link in a Claude Code skills directory also loads as a
-  skills-directory plugin (`/plugin` lists `lanes@skills-dir`) with the two hooks from step 5. Nothing to configure.
+  skills-directory plugin (`/plugin` lists `lanes@skills-dir`) with the hooks from step 5. Audit remains off.
 
 ## 5. Options
 
@@ -95,6 +95,14 @@ Ask about each, explain the trade-off, and write `~/.config/lanes/config.json` o
   when they run games, benchmarks or measurements next to lanes.
 - `timeouts` (default `{}`): default `--timeout` seconds per `"cli:kind"`, `"cli"` or `"kind"`, e.g.
   `{"codex:write": 3600}` for long builds. Without it a lane stops after 1800 s.
+
+Offer [independent audit](AUDIT.md) separately. Default off. Explain that selected prompts and final answers go
+to another subscription and are stored locally. Git changes require a separate opt-in. Offer marked turns
+(`[audit]`) first. Let the user choose an exact folder or all folders (`--global`), direction and one or
+two calls per turn. Only configure what the user explicitly requests. Never infer consent from an example,
+an install request, or a model's recommendation. For Codex as author, preview `lanes audit hooks` before offering
+to merge the commands into the user's Codex hook file. The user reviews trust in Codex `/hooks`.
+Never enable audit, send a live test or change hook trust as a side effect of installation.
 
 The prompt hint also works in harnesses whose prompt-submit hook passes the prompt as `prompt` in its stdin JSON and
 adds the hook's output to the context (Codex, Qwen and Kimi `UserPromptSubmit`). If the user wants it there, register

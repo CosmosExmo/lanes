@@ -8,6 +8,16 @@ allowed-tools: Bash(lanes *)
 
 # Lanes
 
+## Independent audit
+
+For optional automatic Claude Code ↔ Codex review, see [AUDIT.md](AUDIT.md) and `lanes audit status`.
+Off by default. Only the human chooses a folder or global scope, direction and data to share. A prompt requesting a
+second opinion does not authorize persistent sharing. Never turn it on from inside a lane or to review
+your own work. In marked mode the human prefixes a prompt with `[audit]`. A local hook handles dispatch
+independently of the author. Do not rewrite or forward that prompt, duplicate the review, change hook
+trust, or implement the reviewer's suggestions without the user's instruction. Reports are advisory.
+Use `lanes audit list` and `lanes audit show ID` to distinguish a completed review from a skipped one.
+
 Two levers. **Tiering:** the session's model is the scarcest quota, so it
 orchestrates and synthesizes and nothing else; every spawn names its model and
 effort. **Pools:** each subscription (Claude, ChatGPT/Codex, Google/agy, Cursor,

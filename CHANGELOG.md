@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.6.0 — 2026-12-29
+
+- Optional `audit` routes for Claude Code → Codex and Codex → Claude Code. Off by default.
+  Enable per folder or use `--global` with folder exceptions. A local prompt hook captures
+  marked requests or all eligible turns before the writer responds. Choose a concurrent
+  requirements check plus a final review, or just the final review. Sharing Git changes requires
+  `--diff`. See [AUDIT.md](AUDIT.md) before enabling cross-provider sharing.
+- `lanes audit status`, `list`, `show` and `watch` expose the route and independent results.
+  The install command advertises the option without activating it. Codex hook registration is separate.
+
 ## 2.5.4 — 2026-12-28
 
 - The "agy reads only its working directory" warning no longer appears for a path that reaches the working directory or

@@ -12,7 +12,7 @@ from . import compat
 
 DEFAULT_CONFIG = {"cursor_read_quota": False, "agy_allow_shell": False,
                   "orchestrator_reserve_pct": 3, "prompt_hint": False, "agent_guard": False,
-                  "commit": False, "priority": None, "timeouts": {}}
+                  "commit": False, "priority": None, "timeouts": {}, "audit": {}}
 
 
 def CACHE_DIR() -> Path:
@@ -23,15 +23,23 @@ def CONFIG_PATH() -> Path:
     return Path(os.environ.get("LANES_CONFIG") or "~/.config/lanes/config.json").expanduser()
 
 
+def read_settings():
+    """Read only explicit overrides. A settings editor must never replace unreadable data."""
+    if os.name == "nt":
+        b = CONFIG_PATH().read_bytes()
+        text = b.decode("utf-16") if b[:2] in (b"\xff\xfe", b"\xfe\xff") else b.decode("utf-8-sig")
+    else:
+        text = CONFIG_PATH().read_text(encoding="utf-8-sig")
+    settings = json.loads(text)
+    if not isinstance(settings, dict):
+        raise ValueError("expected a settings object")
+    return settings
+
+
 def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
     try:
-        if os.name == "nt":  # Notepad/PowerShell 5 may add a BOM or write UTF-16
-            b = CONFIG_PATH().read_bytes()
-            text = b.decode("utf-16") if b[:2] in (b"\xff\xfe", b"\xfe\xff") else b.decode("utf-8-sig")
-        else:
-            text = CONFIG_PATH().read_text()
-        cfg.update(json.loads(text))
+        cfg.update(read_settings())
     except (OSError, ValueError):
         pass
     return cfg

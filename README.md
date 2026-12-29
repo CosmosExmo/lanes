@@ -45,15 +45,38 @@ lanes ledger --since 1d                          # totals
 
 `pick` ranks lanes by remaining quota per hour to reset (use it or lose it), drops lanes that cannot fit the job, and lists lanes that need approval to spend last, marked `approval=True`.
 
+## Independent audit (optional)
+
+`lanes audit` captures the submitted text before the author model processes it. A local hook chooses
+the reviewer from your settings. The author never prepares the review request or delivers the report.
+**Off by default.** Enabling a direction shares selected prompts and final responses with the other
+provider, consumes its subscription quota and creates local records. Only enable it in a folder where
+you can share that data. [Setup, privacy, limits and examples](AUDIT.md).
+
+```sh
+lanes audit status
+lanes audit on --from claude --reviewer codex  # this directory, prompts starting with [audit]
+lanes audit watch                             # separate terminal, Ctrl+C stops the display
+lanes audit show                              # latest report for this directory
+lanes audit off                               # stop new dispatches in this directory
+```
+
+For an account-wide default, add `--global` to `on` or `off`. Explicit folder settings override it.
+Git diffs can only be enabled for individual folders. For the reverse direction, preview
+`lanes audit hooks`, install with `lanes audit hooks --install`,
+review the commands in Codex `/hooks`, then use `lanes audit on --from codex --reviewer claude`.
+
 ## Hooks (Claude Code)
 
 Linked into a Claude Code skills directory, the repo also loads as a skills-directory plugin (`lanes@skills-dir`) with
-two hooks, both switchable in the config file:
+three independent options:
 
 - **Prompt hint** (off by default): a prompt that asks for token-efficient work, quota relief, a second opinion or a
   cross-provider review gets one added line telling the agent to load the `lanes` skill.
 - **Agent guard** (off by default): refuses an `Agent`/`Task` call that does not name both `model` and `effort`, with a reason
   the agent can act on. Forks are exempt.
+- **Independent audit** (off by default) captures selected turns and schedules a read-only review.
+  It works independently of both the hint and the guard.
 
 Other harnesses can run the prompt hint too, if their prompt-submit hook passes the prompt as `prompt` in its stdin
 JSON and adds the hook's output to the context, as Claude Code does (Codex, Qwen and Kimi follow that contract): register
@@ -113,7 +136,7 @@ Native Windows works (no WSL needed). What differs from macOS/Linux:
 - The Claude Code hooks run in Git Bash (Claude Code's default hook shell on Windows) and use `python3`, falling back to
   `python`, then to the `py` launcher, when `python3` is missing or is the Microsoft Store stub. Without Git Bash,
   Claude Code runs hooks in PowerShell, where this command fails as a non-blocking hook error on each prompt and
-  `Agent` call, so neither hook works there; install Git for Windows to use them.
+  `Agent` call. Install Git for Windows to use these hooks.
 
 ## Commands
 
@@ -128,6 +151,7 @@ Native Windows works (no WSL needed). What differs from macOS/Linux:
 | `lanes unmapped [--ack]` | Models a pool lists that no `capabilities.json` rule covers (not routed), with a prefilled issue link; `--ack` stops raising them |
 | `lanes selftest [--live]` | Check installs and adapter flags; `--live` runs one cheap probe per verified CLI |
 | `lanes install [--bin-only] [--dry-run]` | Link the command and the skill |
+| `lanes audit --help` | Opt in, disable, or inspect Claude Code ↔ Codex reviews for this folder |
 | `lanes update` | `git pull --ff-only` in the repo, then show what changed since your version |
 
 Exit codes: 0 ok; 2 usage/environment error or wait timeout; 3 nested delegation refused; 4 approval needed; 5 selftest failure; 6 job failed, hit a limit, made no changes, or was `partial` (edited, then failed). Most commands take `--json`.
@@ -139,7 +163,7 @@ Exit codes: 0 ok; 2 usage/environment error or wait timeout; 3 nested delegation
 - No nested delegation. A child gets `LANES_DEPTH=1`, and `lanes run` refuses (exit 3) when it is set.
 - `--add-dir PATH` (repeatable; relative to the current directory) gives one more directory to the worker: writable for a codex write lane (e.g. a `CARGO_TARGET_DIR` on another drive), readable for an agy read lane (agy treats it as an editable workspace dir in write modes, so it is ignored there and lanes says so). Empty values are refused. lanes never reads `CARGO_TARGET_DIR` on its own, because that would widen a sandbox silently. Workers do not commit: the lead commits from the diff.
 - Writes happen in a git worktree on branch `lanes/<job>`, never in your checkout (`write` needs `--worktree`). A write is judged by its diff, never by exit code: `done` means files changed, `partial` means files changed but the run failed (worktree kept), `no_changes` is a failure.
-- Children read their prompt from a file and get no stdin (`/dev/null`), except `claude`, which reads the prompt file on stdin.
+- Regular jobs follow each CLI's input adapter. Audits always send the review brief via stdin.
 - Private data stays out of the inventory and ledger: they hold pool ids, models, numbers and cache-relative worktree paths, not accounts, emails, tokens or prompts, and anything echoed is redacted. Prompts and answers are stored locally under `jobs/<id>/` (mode 0600) and never in the ledger.
 - Reading Cursor quota needs a local token, so it is off unless you set `cursor_read_quota`.
 
@@ -154,6 +178,7 @@ Optional file `~/.config/lanes/config.json` (override with `$LANES_CONFIG`):
 | `orchestrator_reserve_pct` | `3` | Share of your own pool's window held back for synthesis |
 | `prompt_hint` | `false` | Point the agent at the skill on matching prompts (hook) |
 | `agent_guard` | `false` | Refuse Claude Code `Agent`/`Task` calls without `model` and `effort` (hook) |
+| `audit` | `{}` | Opt-in routes by canonical working directory or `*` for all folders, and source CLI. Managed by `lanes audit on/off` |
 | `commit` | `false` | Write jobs that end `done` are committed by lanes (as if `--commit` were passed) |
 | `priority` | `null` | `"below-normal"`: start every lane's CLI at lower CPU priority |
 | `timeouts` | `{}` | Default `--timeout` in seconds by `"cli:kind"`, `"cli"` or `"kind"` (e.g. `{"codex:write": 3600}`) |

@@ -482,11 +482,16 @@ def _execute(m):
     jd, adapters, cfg = _jobs() / m["job"], load_adapters(), state.load_config()
     a, spec = adapters[m["cli"]], json.loads((_jobs() / m["job"] / "argv.json").read_text())
     before = _read_quota(m, adapters, cfg)
+    if m.get("audit"):
+        from .audit import still_enabled
+        if not still_enabled(m["audit"], m["cli"]):
+            _finish(m, "failed", None, failure="audit disabled or interrupted")
+            return
     rc = _spawn(spec, m, child_env(a, "read" if m["mode"] == "read" else "write"), m["timeout_s"])
     notes = []
     stdout, stderr = _streams(jd)
     answer = _write_answer(a, m["mode"], jd, stdout)
-    if results.rejected_effort(a, _cli_error(a, rc, answer, stdout, stderr)):
+    if not m.get("audit") and results.rejected_effort(a, _cli_error(a, rc, answer, stdout, stderr)):
         try:
             rc2 = _retry_without_effort(m, a, jd)
         except GitFailed:
@@ -619,7 +624,7 @@ def refuse_nested():
 
 
 def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend, timeout_s, meta, add_dirs=(),
-              commit=None, priority=None):
+              commit=None, priority=None, audit=None):
     """Validate, prepare jobs/<id>/ (and a worktree for write jobs), then run it (inline, or detached
     when bg). Refusals exit with a code: 3 nested, 4 spend approval, 2 unavailable / no git repo.
     commit: None, True or a message; a write job that ends `done` is then committed by lanes itself (outside the
@@ -629,9 +634,16 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
     a = adapters.get(lane["cli"])
     if a is None:
         _die(2, f"unknown cli: {lane['cli']}")
+    if audit:
+        if mode != "read" or not a.get("audit_read") or allow_spend:
+            _die(2, "audits require a read-only subscription adapter")
+        # Only the internal audit worker uses this template. Never put the captured text in argv.
+        a = {**a, "run": {"read": a["audit_read"]}, "stdin": "prompt"}
     pool = ((state.read_inventory(None) or {}).get("pools") or {}).get(lane["pool"])
     if pool is None:
         _die(2, "run lanes discover first")
+    if audit and (pool["billing"] != "subscription" or pool["status"] != "usable"):
+        _die(4, "audit reviewer subscription unavailable")
     if not _in_access(pool, lane):  # billing comes from the pool, so the lane must really belong to it
         _die(2, f"lane not in discovered access for {lane['pool']}")
     if mode != "read" and not (worktree or resume):
@@ -715,7 +727,7 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
                 base = first.get("base") or worktrees.info(wt, gitdir=gitdir).get("head")
             prompt = compat.read_prompt(prompt_file)
             writable = extra if mode != "read" else []
-            _put(jd / "prompt.txt", preamble(writable, write=mode != "read") + "\n\n" + prompt)
+            _put(jd / "prompt.txt", prompt if audit else preamble(writable, write=mode != "read") + "\n\n" + prompt)
             if lane["cli"] == "agy":
                 out = outside_paths(prompt, [str(wt or cwd), *extra])
                 if out:
@@ -733,7 +745,7 @@ def start_job(lane, mode, prompt_file, *, cwd, worktree, resume, bg, allow_spend
                         "add_dirs": extra, "started": time.time(), "timeout_s": timeout_s, "est_cost": est,
                         "base": base, "lane": Path(wt).name if wt else None, "commit": commit,
                         "gitdir": gitdir, "repo": repo,
-                        "priority": priority})
+                        "priority": priority, **({"audit": audit} if audit else {})})
         except GitFailed as e:
             _rollback(jd, cwd, wt if made_wt else None, branch)
             _die(2, str(e))

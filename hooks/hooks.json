@@ -1,8 +1,12 @@
 {
   "hooks": {
     "UserPromptSubmit": [
+      {"hooks":[{"type":"command","command":"P=python3; \"$P\" -c \"\" 2>/dev/null || P=python; \"$P\" -c \"\" 2>/dev/null || P=py; \"$P\" -I -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/lanes_hook.py\" audit-claude","timeout":10}]},
       {"hooks": [{"type": "command", "command": "P=python3; \"$P\" -c \"\" 2>/dev/null || P=python; \"$P\" -c \"\" 2>/dev/null || P=py; \"$P\" \"${CLAUDE_PLUGIN_ROOT}/hooks/lanes_hook.py\" hint", "timeout": 5}]}
     ],
+    "Stop": [{"hooks":[{"type":"command","command":"P=python3; \"$P\" -c \"\" 2>/dev/null || P=python; \"$P\" -c \"\" 2>/dev/null || P=py; \"$P\" -I -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/lanes_hook.py\" audit-claude","timeout":10}]}],
+    "Interrupt": [{"hooks":[{"type":"command","command":"P=python3; \"$P\" -c \"\" 2>/dev/null || P=python; \"$P\" -c \"\" 2>/dev/null || P=py; \"$P\" -I -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/lanes_hook.py\" audit-claude","timeout":3}]}],
+    "StopFailure": [{"hooks":[{"type":"command","command":"P=python3; \"$P\" -c \"\" 2>/dev/null || P=python; \"$P\" -c \"\" 2>/dev/null || P=py; \"$P\" -I -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/lanes_hook.py\" audit-claude","timeout":10}]}],
     "PreToolUse": [
       {"matcher": "Agent|Task",
        "hooks": [{"type": "command", "command": "P=python3; \"$P\" -c \"\" 2>/dev/null || P=python; \"$P\" -c \"\" 2>/dev/null || P=py; \"$P\" \"${CLAUDE_PLUGIN_ROOT}/hooks/lanes_hook.py\" guard", "timeout": 5}]}

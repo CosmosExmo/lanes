@@ -415,6 +415,8 @@ def cmd_selftest(args):
 
 def cmd_install(args):
     acts = selftest.install(REPO, args.bin_only, args.dry_run)
+    if not args.bin_only:
+        acts.append("Optional cross-provider audit is off by default. See lanes audit --help before sharing data.")
     emit(args, acts, acts)
 
 
@@ -513,6 +515,8 @@ def main(argv=None):
     s = sub.add_parser("_exec")
     s.add_argument("id")
     s.set_defaults(fn=cmd_exec, json=False)
+    from lanelib import audit_cli
+    audit_cli.register(sub)
     args = p.parse_args(argv)
     args.fn(args)
 
