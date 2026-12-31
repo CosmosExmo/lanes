@@ -703,6 +703,7 @@ class Misc(Base):
         self.assertEqual(tiers("google:gemini", "gemini-4-live"), [])
         for d in ("gemini-decision-2", "gemini-4-decision"):
             self.assertEqual(tiers("google:gemini", d), [], d)  # scores yes/no, writes no text
+        self.assertEqual(tiers("google:gemini", "gemini-4-titanium"), [])  # approved partners only
         self.assertEqual(tiers("google:gemini", "gemini-4-hydrogen-low"), ["T0", "T1"])  # fast, cost-efficient
         self.assertEqual(tiers("google:gemini", "gemini-4-carbon-high"), ["T2"])  # strongest, $4/$20: never T1
         for he in ("gemini-helium-xhigh", "gemini-helium-low"):
