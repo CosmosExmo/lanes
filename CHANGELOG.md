@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.6.1 — 2026-12-31
+
+- Gemini Titanium (limited to approved cyber defense partners) is never routed.
+
 ## 2.6.0 — 2026-12-29
 
 - Optional `audit` routes for Claude Code → Codex and Codex → Claude Code. Off by default.
